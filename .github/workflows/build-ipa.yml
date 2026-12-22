@@ -7,6 +7,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS Runner (Intel pool avoids arm64 queue congestion)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
@@ -14,7 +25,7 @@ permissions:
 jobs:
   build-ipa:
     name: Build Unsigned Flow.ipa
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -25,6 +36,9 @@ jobs:
           /tmp/verify_core
 
       - name: Generate Xcode Project via XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
