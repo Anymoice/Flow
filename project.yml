@@ -52,3 +52,5 @@ targets:
         DEVELOPMENT_TEAM: ""
         CODE_SIGN_IDENTITY: ""
         ENABLE_PREVIEWS: NO
+    scheme:
+      testTargets: []

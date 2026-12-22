@@ -56,30 +56,28 @@ jobs:
             fi
           fi
 
-      - name: Build Flow & FlowWidgets Extension (Unsigned arm64)
+      - name: Build Flow & FlowWidgets Schemes (Unsigned arm64)
         run: |
           set -o pipefail
           run_xcodebuild() {
-            local target_name="$1"
-            echo "=== Building target: ${target_name} ==="
+            local scheme_name="$1"
+            echo "=== Building scheme: ${scheme_name} ==="
             xcodebuild build \
               -project Flow.xcodeproj \
-              -target "${target_name}" \
+              -scheme "${scheme_name}" \
               -configuration Release \
               -sdk iphoneos \
               -derivedDataPath build \
-              SYMROOT="$(pwd)/build/Products" \
-              OBJROOT="$(pwd)/build/Intermediates" \
               ARCHS=arm64 \
               ONLY_ACTIVE_ARCH=NO \
               CODE_SIGN_IDENTITY="" \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=NO \
-              DEVELOPMENT_TEAM="" 2>&1 | tee "/tmp/xcodebuild_${target_name}.log" || {
-                grep -E "error:|fatal error:" "/tmp/xcodebuild_${target_name}.log" | head -n 30 | while IFS= read -r errline; do
-                  echo "::error title=${target_name} Build Error::${errline}"
+              DEVELOPMENT_TEAM="" 2>&1 | tee "/tmp/xcodebuild_${scheme_name}.log" || {
+                grep -E "error:|fatal error:" "/tmp/xcodebuild_${scheme_name}.log" | head -n 30 | while IFS= read -r errline; do
+                  echo "::error title=${scheme_name} Build Error::${errline}"
                 done
-                tail -n 80 "/tmp/xcodebuild_${target_name}.log"
+                tail -n 80 "/tmp/xcodebuild_${scheme_name}.log"
                 exit 1
               }
           }
@@ -88,12 +86,12 @@ jobs:
 
       - name: Embed Widget Extension, Ad-hoc Sign & Package Flow.ipa
         run: |
-          PROD_DIR="build/Products/Release-iphoneos"
+          PROD_DIR="build/Build/Products/Release-iphoneos"
           APP_PATH="${PROD_DIR}/Flow.app"
           APPEX_PATH="${PROD_DIR}/FlowWidgets.appex"
           if [ ! -d "$APP_PATH" ]; then
             echo "::error::Flow.app not found at $APP_PATH"
-            ls -la build/Products || true
+            ls -la build/Build/Products || true
             exit 1
           fi
           if [ -d "$APPEX_PATH" ]; then
