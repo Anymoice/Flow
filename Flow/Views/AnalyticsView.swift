@@ -58,66 +58,69 @@ struct AnalyticsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Picker("统计周期", selection: $selectedRange) {
-                        ForEach(AnalyticsRange.allCases) { range in
-                            Text(range.rawValue).tag(range)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    kpiGridSection
-
-                    heatmapCardSection
-
-                    categoryBreakdownCardSection
-
-                    hourlyInteractiveChartSection
-
-                    calibrationCardSection
-                }
-                .padding(16)
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("专注统计")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        if let poster = posterImage {
-                            ShareLink(
-                                item: poster,
-                                preview: SharePreview("Flow 专注战报", image: poster)
-                            ) {
-                                Label("分享黑白极简专注海报", systemImage: "photo")
-                            }
-                        }
-
-                        if let icsURL = writeTemporaryExportFile(
-                            fileName: "Flow-Schedule.ics",
-                            contents: FlowExportFormatter.generateICS(blocks: store.timeBlocks, sessions: validAllSessions)
-                        ) {
-                            ShareLink(item: icsURL) {
-                                Label("导出标准日历文件 (.ics)", systemImage: "calendar")
-                            }
-                        }
-
-                        if let csvURL = writeTemporaryExportFile(
-                            fileName: "Flow-Sessions.csv",
-                            contents: FlowExportFormatter.generateCSV(sessions: validAllSessions)
-                        ) {
-                            ShareLink(item: csvURL) {
-                                Label("导出统计明细表 (.csv)", systemImage: "tablecells")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
+            analyticsScrollBody
+                .background(Color(uiColor: .systemGroupedBackground))
+                .navigationTitle("专注统计")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        exportToolbarMenu
                     }
                 }
+                .onAppear { refreshSharePoster() }
+                .onChange(of: selectedRange) { _, _ in refreshSharePoster() }
+                .onChange(of: store.sessions.count) { _, _ in refreshSharePoster() }
+        }
+    }
+
+    private var analyticsScrollBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Picker("统计周期", selection: $selectedRange) {
+                    ForEach(AnalyticsRange.allCases) { range in
+                        Text(range.rawValue).tag(range)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                kpiGridSection
+                heatmapCardSection
+                categoryBreakdownCardSection
+                hourlyInteractiveChartSection
+                calibrationCardSection
             }
-            .onAppear { refreshSharePoster() }
-            .onChange(of: selectedRange) { _, _ in refreshSharePoster() }
-            .onChange(of: store.sessions.count) { _, _ in refreshSharePoster() }
+            .padding(16)
+        }
+    }
+
+    private var icsExportURL: URL? {
+        let content = FlowExportFormatter.generateICS(blocks: store.timeBlocks, sessions: validAllSessions)
+        return writeTemporaryExportFile(fileName: "Flow-Schedule.ics", contents: content)
+    }
+
+    private var csvExportURL: URL? {
+        let content = FlowExportFormatter.generateCSV(sessions: validAllSessions)
+        return writeTemporaryExportFile(fileName: "Flow-Sessions.csv", contents: content)
+    }
+
+    private var exportToolbarMenu: some View {
+        Menu {
+            if let poster = posterImage {
+                ShareLink(item: poster, preview: SharePreview("Flow 专注战报", image: poster)) {
+                    Label("分享黑白极简专注海报", systemImage: "photo")
+                }
+            }
+            if let url = icsExportURL {
+                ShareLink(item: url) {
+                    Label("导出标准日历文件 (.ics)", systemImage: "calendar")
+                }
+            }
+            if let url = csvExportURL {
+                ShareLink(item: url) {
+                    Label("导出统计明细表 (.csv)", systemImage: "tablecells")
+                }
+            }
+        } label: {
+            Image(systemName: "square.and.arrow.up")
         }
     }
 

@@ -176,7 +176,6 @@ struct FlowFocusLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FlowFocusAttributes.self) { context in
             LockScreenLiveActivityBanner(state: context.state, modeLabel: context.attributes.modeLabel)
-                .containerBackground(.fill.tertiary, for: .widget)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {

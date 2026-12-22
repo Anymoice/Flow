@@ -185,4 +185,4 @@ let dir = CommandLine.arguments.count > 1
 
 writeRGBIcon(path: "\(dir)/AppIcon-Light.png", isDark: false)
 writeRGBIcon(path: "\(dir)/AppIcon-Dark.png", isDark: true)
-writeGrayscaleTintedIcon(path: "\(dir)/AppIcon-Tinted.png")
+writeRGBIcon(path: "\(dir)/AppIcon-Tinted.png", isDark: true)

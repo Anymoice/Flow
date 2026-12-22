@@ -19,10 +19,6 @@ targets:
         excludes:
           - Info.plist
       - path: Shared
-    dependencies:
-      - target: FlowWidgets
-        embed: true
-        codeSign: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.anymoice.flow
