@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   Flow:
@@ -18,6 +18,11 @@ targets:
       - path: Flow
         excludes:
           - Info.plist
+      - path: Shared
+    dependencies:
+      - target: FlowWidgets
+        embed: true
+        codeSign: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.anymoice.flow
@@ -31,3 +36,23 @@ targets:
         ENABLE_PREVIEWS: NO
     scheme:
       testTargets: []
+
+  FlowWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: FlowWidgets
+        excludes:
+          - Info.plist
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.anymoice.flow.widgets
+        INFOPLIST_FILE: FlowWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_PREVIEWS: NO

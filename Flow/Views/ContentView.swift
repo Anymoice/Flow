@@ -3,39 +3,39 @@ import UIKit
 
 struct ContentView: View {
     @EnvironmentObject private var store: FlowStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $store.selectedTab) {
-                TodoListView()
-                    .tabItem {
-                        Label("待办", systemImage: "checklist")
+            if horizontalSizeClass == .regular {
+                NavigationSplitView {
+                    List(AppTab.allCases, selection: Binding(
+                        get: { Optional(store.selectedTab) },
+                        set: { if let tab = $0 { store.selectedTab = tab } }
+                    )) { tab in
+                        Label(tab.title, systemImage: tab.symbolName)
+                            .tag(tab)
                     }
-                    .tag(AppTab.todo)
-
-                CalendarTimelineView()
-                    .tabItem {
-                        Label("日历", systemImage: "calendar.day.timeline.left")
+                    .navigationTitle("Flow")
+                } detail: {
+                    activeTabRootView(for: store.selectedTab)
+                }
+            } else {
+                TabView(selection: $store.selectedTab) {
+                    ForEach(AppTab.allCases) { tab in
+                        activeTabRootView(for: tab)
+                            .tabItem {
+                                Label(tab.title, systemImage: tab.symbolName)
+                            }
+                            .tag(tab)
                     }
-                    .tag(AppTab.calendar)
-
-                PomodoroView()
-                    .tabItem {
-                        Label("专注", systemImage: "timer")
-                    }
-                    .tag(AppTab.timer)
-
-                AnalyticsView()
-                    .tabItem {
-                        Label("统计", systemImage: "chart.bar.xaxis")
-                    }
-                    .tag(AppTab.analytics)
+                }
             }
 
             if store.activeTimer.phase != .idle && store.selectedTab != .timer {
                 FloatingTimerBanner()
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 58)
+                    .padding(.bottom, horizontalSizeClass == .regular ? 20 : 58)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -50,6 +50,22 @@ struct ContentView: View {
                 SessionAttributionSheet(sessionId: sessionId)
                     .environmentObject(store)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func activeTabRootView(for tab: AppTab) -> some View {
+        switch tab {
+        case .todo:
+            TodoListView()
+        case .calendar:
+            CalendarTimelineView()
+        case .timer:
+            PomodoroView()
+        case .analytics:
+            AnalyticsView()
+        case .profile:
+            ProfileSettingsView()
         }
     }
 }
@@ -69,8 +85,7 @@ private struct FloatingTimerBanner: View {
     }
 
     private var clockText: String {
-        let secs = store.activeTimer.remainingSeconds(at: store.now)
-        return FlowTheme.formatClock(secs)
+        FlowTheme.formatClock(store.activeTimer.remainingSeconds(at: store.now))
     }
 
     var body: some View {
@@ -79,7 +94,7 @@ private struct FloatingTimerBanner: View {
         } label: {
             HStack(spacing: 12) {
                 Circle()
-                    .fill(store.activeTimer.phase == .paused ? FlowTheme.amber : FlowTheme.coral)
+                    .fill(store.activeTimer.phase == .paused ? FlowTheme.amber : Color.primary)
                     .frame(width: 8, height: 8)
 
                 Text(boundTaskTitle)
@@ -89,20 +104,26 @@ private struct FloatingTimerBanner: View {
 
                 Spacer(minLength: 8)
 
+                if store.preferences.ambientPreset != .off && store.activeTimer.phase == .focusing {
+                    Image(systemName: store.preferences.ambientPreset.symbolName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Text(clockText)
                     .font(.subheadline.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(FlowTheme.accent)
+                    .foregroundStyle(.primary)
 
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(.regularMaterial, in: Capsule())
             .overlay(
                 Capsule()
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
             )
             .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
         }
@@ -155,13 +176,14 @@ struct SessionAttributionSheet: View {
                                     }
                                     Spacer()
                                     Image(systemName: "arrow.up.right.circle")
-                                        .foregroundStyle(FlowTheme.accent)
+                                        .foregroundStyle(.primary)
                                 }
                             }
                         }
                     }
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("归类本次即兴专注")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -22,11 +22,23 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Flow 需要访问日历权限，以便在 24 小时原生时间轴上叠加显示你的系统日程，并将时间块同步写入系统日历。</string>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Flow 需要写入日历权限，以便将排期时间块保存到系统日历。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Flow 需要访问提醒事项权限，以便一键导入系统提醒事项并同步勾选完成状态。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

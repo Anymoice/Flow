@@ -1,20 +1,36 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 public enum FlowTheme {
-    public static let accent = Color(red: 0.22, green: 0.39, blue: 0.88)
-    public static let coral = Color(red: 0.89, green: 0.35, blue: 0.29)
-    public static let emerald = Color(red: 0.16, green: 0.62, blue: 0.44)
-    public static let amber = Color(red: 0.86, green: 0.56, blue: 0.14)
-    public static let violet = Color(red: 0.48, green: 0.34, blue: 0.82)
+    /// Primary monochrome ink accent (Obsidian black in Light Mode, Pure snow white in Dark Mode via Asset Catalog)
+    public static let accent = Color("AccentColor")
+
+    /// Foreground color placed on top of primary monochrome filled buttons
+    public static var invertedForeground: Color {
+        #if canImport(UIKit)
+        return Color(uiColor: .systemBackground)
+        #else
+        return Color.white
+        #endif
+    }
+
+    /// Subtle Apple semantic accents for status indicators & multi-series charts
+    public static let inkBlue = Color(uiColor: .systemBlue)
+    public static let coral = Color(uiColor: .systemRed)
+    public static let emerald = Color(uiColor: .systemGreen)
+    public static let amber = Color(uiColor: .systemOrange)
+    public static let slate = Color(uiColor: .systemIndigo)
 
     public static func categoryColor(_ category: String) -> Color {
         switch category {
-        case "核心专注": return accent
-        case "专业精读": return violet
-        case "方案设计": return coral
+        case "核心专注": return Color.primary
+        case "专业精读": return slate
+        case "方案设计": return inkBlue
         case "日常事务": return emerald
         default:
-            let palette = [accent, violet, coral, emerald, amber]
+            let palette: [Color] = [inkBlue, slate, emerald, amber, coral]
             let hash = abs(category.hashValue)
             return palette[hash % palette.count]
         }
@@ -23,25 +39,25 @@ public enum FlowTheme {
     public static func priorityColor(_ priority: TaskPriority) -> Color {
         switch priority {
         case .high: return coral
-        case .medium: return accent
+        case .medium: return Color.primary
         case .low: return Color.secondary
         }
     }
 
+    /// Monochrome high-contrast heatmap scale matching Light & Dark appearances
     public static func heatmapColor(level: Int, colorScheme: ColorScheme) -> Color {
+        let base = colorScheme == .dark ? Color.white : Color.black
         switch level {
         case 0:
-            return colorScheme == .dark
-                ? Color.white.opacity(0.08)
-                : Color.black.opacity(0.05)
+            return base.opacity(colorScheme == .dark ? 0.08 : 0.05)
         case 1:
-            return accent.opacity(0.26)
+            return base.opacity(0.22)
         case 2:
-            return accent.opacity(0.48)
+            return base.opacity(0.44)
         case 3:
-            return accent.opacity(0.74)
+            return base.opacity(0.70)
         default:
-            return accent
+            return base.opacity(0.94)
         }
     }
 
@@ -66,5 +82,74 @@ public enum FlowTheme {
             return "\(hrs) 小时"
         }
         return "\(hrs) 小时 \(rem) 分"
+    }
+}
+
+/// Vector SwiftUI rendition of Flow's monochrome chronograph + TimeBlock icon for Light & Dark previews
+public struct FlowMonochromeIconPreview: View {
+    public var forceDark: Bool?
+    public var size: CGFloat = 68
+
+    @Environment(\.colorScheme) private var systemScheme
+
+    public init(forceDark: Bool? = nil, size: CGFloat = 68) {
+        self.forceDark = forceDark
+        self.size = size
+    }
+
+    private var isDark: Bool {
+        forceDark ?? (systemScheme == .dark)
+    }
+
+    public var body: some View {
+        let bgTop = isDark ? Color(white: 0.10) : Color(white: 0.99)
+        let bgBottom = isDark ? Color(white: 0.04) : Color(white: 0.93)
+        let fg = isDark ? Color(white: 0.97) : Color(white: 0.06)
+
+        Canvas { context, canvasSize in
+            let w = canvasSize.width
+            let c = CGPoint(x: w * 0.5, y: w * 0.5)
+            let outerR = w * 0.373
+            let mainR = w * 0.238
+            let strokeW = w * 0.074
+
+            var outerCircle = Path()
+            outerCircle.addArc(center: c, radius: outerR, startAngle: .degrees(0), endAngle: .degrees(360), clockwise: false)
+            context.stroke(outerCircle, with: .color(fg.opacity(0.14)), lineWidth: max(1, w * 0.005))
+
+            var track = Path()
+            track.addArc(center: c, radius: mainR, startAngle: .degrees(0), endAngle: .degrees(360), clockwise: false)
+            context.stroke(track, with: .color(fg.opacity(0.09)), lineWidth: strokeW)
+
+            var arc = Path()
+            arc.addArc(center: c, radius: mainR, startAngle: .degrees(-86), endAngle: .degrees(162), clockwise: false)
+            context.stroke(arc, with: .color(fg), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+
+            let blockAngle = -136.0 * Double.pi / 180.0
+            let bx = c.x + CGFloat(cos(blockAngle)) * mainR
+            let by = c.y + CGFloat(sin(blockAngle)) * mainR
+            let bSize = w * 0.102
+            let bRect = CGRect(x: bx - bSize / 2, y: by - bSize / 2, width: bSize, height: bSize)
+            context.fill(Path(roundedRect: bRect, cornerRadius: bSize * 0.25), with: .color(fg))
+
+            var hand = Path()
+            hand.move(to: c)
+            let hAngle = -40.0 * Double.pi / 180.0
+            hand.addLine(to: CGPoint(x: c.x + CGFloat(cos(hAngle)) * (w * 0.115), y: c.y + CGFloat(sin(hAngle)) * (w * 0.115)))
+            context.stroke(hand, with: .color(fg), style: StrokeStyle(lineWidth: w * 0.032, lineCap: .round))
+
+            let dotR = w * 0.031
+            let dotRect = CGRect(x: c.x - dotR, y: c.y - dotR, width: dotR * 2, height: dotR * 2)
+            context.fill(Path(ellipseIn: dotRect), with: .color(fg))
+        }
+        .frame(width: size, height: size)
+        .background(
+            LinearGradient(colors: [bgTop, bgBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
+        )
     }
 }

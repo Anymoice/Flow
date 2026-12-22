@@ -1,39 +1,20 @@
-# Flow
+# Flow (v0.2 Apple Native Ecosystem Edition)
 
-**Flow** 是一款原生 iOS 效率与心流管理应用（SwiftUI + Swift Charts，支持 iOS 17.0+），通过统一的 **`Task`（待办）→ `TimeBlock`（日历时间块）→ `FocusSession`（专注会话流水）** 本地优先数据模型，将计划排期、番茄专注与数据复盘串联成完整闭环。
-
-## 核心功能模块
-
-1. **待办清单（To-Do）**
-   - 快速创建待办、科目/分类标签、三档优先级、一级子任务拆解与预估番茄数
-   - 左滑一键排入今日日历空闲时段，点击播放按钮直接带入任务上下文开启番茄钟
-2. **日历时间块（Calendar & Timeblocking）**
-   - 7 日横向周视图切换与从待办一键排入日程
-   - **计划 vs 实际双栏对照视图**：左侧展示计划时间块，右侧实时对照当日实际完成的专注会话轨迹
-3. **防漂移番茄钟（Pomodoro & Stopwatch）**
-   - 支持**番茄倒计时**与**心流正计时**双模式，自动衔接短休息与长休息周期
-   - 基于目标结束时间戳（Wall-Clock Timestamp Delta）与本地通知（`UNUserNotificationCenter`），彻底解决后台挂起或锁屏导致的计时漂移
-   - 支持无绑定“即兴专注”，专注完成后自动弹窗一键归类到已有或新建任务
-4. **专注可视化（Focus Analytics）**
-   - **近 12 周（84 天）GitHub 风格专注热力图**（跨午夜会话自动按自然日边界精准切分）
-   - **科目/分类投入环形占比图**与 **24 小时专注时段分布柱状图**（自动识别黄金专注窗口）
-   - **预估 vs 实际耗时偏差校准表**，持续辅助优化任务拆解能力
-
-## 下载与安装 `.ipa`
+**Flow** 是一款遵循 Apple Human Interface Guidelines 打造的纯原生 iOS / iPadOS 效率与心流管理应用（支持 iOS 17.0+），采用极简黑白深浅自适应设计语言，将 **待办清单、日历 24 小时时间轴、防休眠漂移番茄钟、专注热力图可视化与个人中心** 深度融入苹果原生系统生态。
 
 仓库地址：https://github.com/Anymoice/Flow
 
-每次向 `main` 分支推送代码或打 `v*` 标签时，GitHub Actions（`.github/workflows/build-ipa.yml`）都会在云端 macOS 构建环境中自动打包生成 `Flow.ipa`：
+## v0.2 全新苹果原生特性
 
-1. 前往本仓库主页右侧的 **Releases** 栏（或顶部 **Actions → Build iOS IPA** 构建产物）下载最新的 `Flow.ipa`。
-2. 使用以下任意工具将 `Flow.ipa` 签名安装到你的 iPhone 或 iPad：
-   - **Sideloadly** / **AltStore** / **SideStore**（使用个人免费 Apple ID 即可自签安装）
-   - **TrollStore** / 企业或开发者证书签名工具
+- **黑白极简双模式图标与自适应主题**：内置浅色（Light）、深色（Dark）与系统染色（Tinted）三套 1024px 精密计时几何桌面图标，应用内支持跟随系统 / 浅色 / 深色一键切换。
+- **SwiftData 原生数据库 + iCloud 云盘备份**：升级为苹果官方 `SwiftData`（`@Model`）持久化引擎（自动兼容迁移 v0.1 数据），并接入原生 `.fileExporter` / `.fileImporter` 直连系统“文件”App 与 iCloud Drive。
+- **ActivityKit 灵动岛、锁屏实时活动与 WidgetKit 小组件**：内置 `FlowWidgets` 原生扩展，开启专注后自动在灵动岛与锁屏渲染系统级倒计时，并提供主屏幕与锁屏圆形目标进度小组件。
+- **EventKit 系统日历与提醒事项双向联动**：24 小时实时红线时间轴直接叠加显示 iPhone 原生日历日程，支持将时间块一键写入系统日历，以及从系统“提醒事项”批量导入待办并回写完成状态。
+- **AVAudioEngine 原生实时合成白噪音与锁屏媒体控制**：纯算法实时合成深沉褐噪音、细雨粉红噪与 400Hz 阿尔法波（零音频文件体积膨胀），支持后台播放与系统控制中心 / 锁屏媒体面板直接暂停或继续。
+- **AppIntents 快捷指令、Siri、操作按钮与 CoreSpotlight**：自动注册“开始专注”、“新建待办”、“播报今日专注”系统快捷指令（可绑定 iPhone 侧边 Action Button），所有待办自动建立主屏下拉 Spotlight 搜索索引。
+- **全新“我的”页面与 GitHub 在线更新检查**：集成个人专注通行证与未来云账号预绑定架构、基础节律与权限设置，以及直连 GitHub Releases API 的一键版本更新检查与 `.ipa` 直链下载。
+- **原生分享与标准格式导出**：支持 `Swift Charts` 手指滑动十字准星检视、`ImageRenderer` 生成高清黑白专注海报，以及 `ShareLink` 原生导出 `.ics` 日历文件与 `.csv` 统计明细。
 
-## 本地开发构建（需 macOS + Xcode 16+）
+## 下载与安装 `.ipa`
 
-```bash
-brew install xcodegen
-xcodegen generate
-open Flow.xcodeproj
-```
+每次向 `main` 分支推送代码时，GitHub Actions（`.github/workflows/build-ipa.yml`）都会自动编译主应用与 `FlowWidgets` 小组件扩展，并在仓库 **Releases** 页面发布最新 `Flow.ipa`（支持 Sideloadly、AltStore、SideStore 等个人免费 Apple ID 自签安装）。

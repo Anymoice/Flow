@@ -24,28 +24,39 @@ permissions:
 
 jobs:
   build-ipa:
-    name: Build Unsigned Flow.ipa
+    name: Build Unsigned Flow.ipa (v0.2 Native Edition)
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify Core Models & Analytics Unit Tests
+      - name: Verify Core Models, Exporters & Analytics Unit Tests
         run: |
-          swiftc Flow/Core/Models.swift Flow/Core/AnalyticsEngine.swift scripts/verify_core.swift -o /tmp/verify_core
+          swiftc Flow/Core/Models.swift Flow/Core/AnalyticsEngine.swift Flow/Services/UpdateCheckerService.swift scripts/verify_core.swift -o /tmp/verify_core
           /tmp/verify_core
 
-      - name: Generate Xcode Project via XcodeGen
+      - name: Generate Xcode Project via Prebuilt XcodeGen
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen generate
+          else
+            rm -rf /tmp/xg && mkdir -p /tmp/xg
+            if gh release download --repo yonaskolb/XcodeGen --pattern "xcodegen.zip" --dir /tmp/xg; then
+              unzip -q /tmp/xg/xcodegen.zip -d /tmp/xg
+              XCODEGEN_BIN=$(find /tmp/xg -type f -name xcodegen | head -n 1)
+              chmod +x "$XCODEGEN_BIN"
+              "$XCODEGEN_BIN" generate
+            else
+              brew install xcodegen
+              xcodegen generate
+            fi
           fi
-          xcodegen generate
 
-      - name: Build iOS Release App (Unsigned arm64)
+      - name: Build Flow & FlowWidgets Extension (Unsigned arm64)
         run: |
           xcodebuild build \
             -project Flow.xcodeproj \
@@ -60,14 +71,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             DEVELOPMENT_TEAM=""
 
-      - name: Ad-hoc Sign & Package Flow.ipa
+      - name: Ad-hoc Sign Extensions & Package Flow.ipa
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/Flow.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "Error: Flow.app not found at $APP_PATH"
             exit 1
           fi
-          codesign --force --deep --sign - --timestamp=none "$APP_PATH"
+          if [ -d "$APP_PATH/PlugIns" ]; then
+            find "$APP_PATH/PlugIns" -name "*.appex" -print0 | xargs -0 -I {} codesign --force --sign - --timestamp=none "{}"
+          fi
+          codesign --force --sign - --timestamp=none "$APP_PATH"
           rm -rf Payload Flow.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/Flow.app
@@ -81,18 +95,18 @@ jobs:
           path: Flow.ipa
           if-no-files-found: error
 
-      - name: Publish Flow.ipa to GitHub Releases
+      - name: Publish Flow.ipa (v0.2.0) to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
-            TAG_NAME="v0.1.0"
+            TAG_NAME="v0.2.0"
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" Flow.ipa --clobber
           else
             gh release create "$TAG_NAME" Flow.ipa \
-              --title "Flow ${TAG_NAME} — First iOS IPA" \
-              --notes "Flow 首个 iOS 原生安装包（集合待办清单、日历时间块排期、防休眠漂移番茄钟与专注热力图可视化）。下载下方的 Flow.ipa 后，可通过 AltStore、SideStore、Sideloadly 或自签工具直接安装到 iPhone / iPad。"
+              --title "Flow ${TAG_NAME} — Apple Native Ecosystem Edition" \
+              --notes "Flow v0.2.0 全面升级纯苹果原生架构：黑白极简深浅自适应桌面图标、SwiftData 原生数据库、ActivityKit 灵动岛与锁屏实时活动、WidgetKit 桌面/锁屏小组件、EventKit 系统日历与提醒事项双向联动、AVAudioEngine 原生合成白噪音、AppIntents 快捷指令与 Siri 支持，以及新增“我的”页面（账号架构、基础设置、GitHub 在线检查更新与 iCloud Drive 文件备份）。"
           fi

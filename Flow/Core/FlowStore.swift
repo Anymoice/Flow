@@ -2,43 +2,176 @@ import Foundation
 import SwiftUI
 import Combine
 import UserNotifications
+import CoreSpotlight
 #if canImport(UIKit)
 import UIKit
 #endif
 
-public enum AppTab: Int, Hashable {
+public enum AppTab: Int, Hashable, CaseIterable, Identifiable {
     case todo = 0
     case calendar = 1
     case timer = 2
     case analytics = 3
+    case profile = 4
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .todo: return "待办"
+        case .calendar: return "日历"
+        case .timer: return "专注"
+        case .analytics: return "统计"
+        case .profile: return "我的"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .todo: return "checklist"
+        case .calendar: return "calendar.day.timeline.left"
+        case .timer: return "timer"
+        case .analytics: return "chart.bar.xaxis"
+        case .profile: return "person.crop.circle"
+        }
+    }
 }
 
 @MainActor
 public final class FlowStore: ObservableObject {
     @Published public var selectedTab: AppTab = .todo
+    @Published public var appearanceMode: AppearanceMode = .system {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: appearanceStorageKey)
+        }
+    }
+    @Published public var profile: UserProfile = UserProfile()
     @Published public var tasks: [TaskItem] = []
     @Published public var timeBlocks: [TimeBlock] = []
     @Published public var sessions: [FocusSession] = []
+    @Published public var systemCalendarEvents: [SystemCalendarEventSummary] = []
     @Published public var preferences: TimerPreferences = TimerPreferences()
     @Published public var activeTimer: ActiveTimerSnapshot = ActiveTimerSnapshot()
     @Published public var categories: [String] = ["核心专注", "专业精读", "方案设计", "日常事务"]
     @Published public var now: Date = Date()
     @Published public var pendingAttributionSessionId: UUID?
+    @Published public var spotlightHighlightedTaskId: UUID?
+
+    public let swiftDataRepo: SwiftDataRepository?
 
     private var tickerCancellable: AnyCancellable?
-    private let storageFileName = "flow_state_v1.json"
+    private var intentObserver: NSObjectProtocol?
+    private let legacyStorageFileName = "flow_state_v1.json"
+    private let metaStorageFileName = "flow_state_v2_meta.json"
+    private let appearanceStorageKey = "com.anymoice.flow.appearanceMode"
     private let notificationIdentifier = "com.anymoice.flow.timer.phaseEnd"
 
     public init() {
-        loadFromDiskOrSeed()
+        self.swiftDataRepo = SwiftDataRepository()
+        if let rawMode = UserDefaults.standard.string(forKey: appearanceStorageKey),
+           let mode = AppearanceMode(rawValue: rawMode) {
+            self.appearanceMode = mode
+        }
+
+        loadFromSwiftDataOrMigrate()
+        configureSystemIntegrations()
         reconcileTimerWithWallClock(at: Date())
         startWallClockTicker()
+        consumePendingShortcutIntents()
     }
 
-    private var storageURL: URL {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    public var preferredColorScheme: ColorScheme? {
+        switch appearanceMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    public var isUsingSwiftData: Bool {
+        swiftDataRepo != nil
+    }
+
+    private var documentsDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        return dir.appendingPathComponent(storageFileName)
+    }
+
+    private var legacyStorageURL: URL {
+        documentsDirectory.appendingPathComponent(legacyStorageFileName)
+    }
+
+    private var metaStorageURL: URL {
+        documentsDirectory.appendingPathComponent(metaStorageFileName)
+    }
+
+    private func configureSystemIntegrations() {
+        SystemIntegrationService.shared.registerInteractiveNotificationCategories()
+        SystemIntegrationService.shared.onNotificationAction = { [weak self] actionId in
+            Task { @MainActor in
+                guard let self else { return }
+                if actionId == SystemIntegrationService.actionOneMoreRound {
+                    self.selectedTab = .timer
+                    self.startTimerPhase()
+                } else if actionId == SystemIntegrationService.actionStartBreak {
+                    self.transitionToBreak(at: Date())
+                }
+            }
+        }
+
+        AmbientAudioService.shared.onRemoteTogglePauseResume = { [weak self] in
+            guard let self else { return }
+            if self.activeTimer.phase == .focusing || self.activeTimer.phase.isBreak {
+                self.pauseTimer()
+            } else if self.activeTimer.phase == .paused {
+                self.resumeTimer()
+            }
+        }
+
+        intentObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("FlowDidReceiveShortcutIntent"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.consumePendingShortcutIntents()
+            }
+        }
+    }
+
+    public func consumePendingShortcutIntents() {
+        let defaults = UserDefaults.standard
+        if let quickTitle = defaults.string(forKey: FlowPendingIntentBridge.pendingQuickTaskKey),
+           !quickTitle.isEmpty {
+            defaults.removeObject(forKey: FlowPendingIntentBridge.pendingQuickTaskKey)
+            let created = TaskItem(
+                title: quickTitle,
+                category: categories.first ?? "核心专注",
+                priority: .medium,
+                estimatedPomodoros: 2,
+                dueDate: Date()
+            )
+            addTask(created)
+            selectedTab = .todo
+        }
+
+        let focusMins = defaults.integer(forKey: FlowPendingIntentBridge.pendingFocusMinutesKey)
+        if focusMins > 0 {
+            defaults.removeObject(forKey: FlowPendingIntentBridge.pendingFocusMinutesKey)
+            preferences.focusMinutes = focusMins
+            selectedTab = .timer
+            if activeTimer.phase == .idle {
+                startTimerPhase()
+            }
+        }
+    }
+
+    public func handleSpotlightContinuation(_ userActivity: NSUserActivity) {
+        if let idStr = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+           let taskId = SystemIntegrationService.parseTaskUUID(fromSpotlightIdentifier: idStr) {
+            selectedTab = .todo
+            spotlightHighlightedTaskId = taskId
+        }
     }
 
     private func startWallClockTicker() {
@@ -51,34 +184,113 @@ public final class FlowStore: ObservableObject {
 
     public func handleSceneBecameActive() {
         reconcileTimerWithWallClock(at: Date())
+        consumePendingShortcutIntents()
+        if preferences.overlaySystemCalendar {
+            refreshSystemCalendarEvents(for: Date())
+        }
     }
 
-    // MARK: - Persistence
+    // MARK: - SwiftData + Metadata Persistence & Migration
 
-    private func loadFromDiskOrSeed() {
-        let url = storageURL
-        if FileManager.default.fileExists(atPath: url.path),
-           let data = try? Data(contentsOf: url) {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            if let snapshot = try? decoder.decode(FlowDatabaseSnapshot.self, from: data) {
-                self.tasks = snapshot.tasks
-                self.timeBlocks = snapshot.timeBlocks
-                self.sessions = snapshot.sessions
-                self.preferences = snapshot.preferences
-                self.activeTimer = snapshot.activeTimer
-                self.categories = snapshot.categories.isEmpty
-                    ? ["核心专注", "专业精读", "方案设计", "日常事务"]
-                    : snapshot.categories
-                return
-            }
+    private func loadFromSwiftDataOrMigrate() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        // 1. Read v2 metadata or v1 legacy snapshot
+        var loadedSnapshot: FlowDatabaseSnapshot?
+        if FileManager.default.fileExists(atPath: metaStorageURL.path),
+           let data = try? Data(contentsOf: metaStorageURL),
+           let snap = try? decoder.decode(FlowDatabaseSnapshot.self, from: data) {
+            loadedSnapshot = snap
+        } else if FileManager.default.fileExists(atPath: legacyStorageURL.path),
+                  let data = try? Data(contentsOf: legacyStorageURL),
+                  let snap = try? decoder.decode(FlowDatabaseSnapshot.self, from: data) {
+            loadedSnapshot = snap
         }
+
+        if let snap = loadedSnapshot {
+            self.profile = snap.profile
+            self.preferences = snap.preferences
+            self.activeTimer = snap.activeTimer
+            self.categories = snap.categories.isEmpty
+                ? ["核心专注", "专业精读", "方案设计", "日常事务"]
+                : snap.categories
+        }
+
+        // 2. Load core records from native SwiftData, or migrate v1 JSON records into SwiftData
+        if let repo = swiftDataRepo, repo.hasAnyRecords {
+            let records = repo.loadAll()
+            self.tasks = records.tasks
+            self.timeBlocks = records.blocks
+            self.sessions = records.sessions
+            refreshDerivedIntegrations()
+            return
+        }
+
+        if let snap = loadedSnapshot, (!snap.tasks.isEmpty || !snap.sessions.isEmpty || !snap.timeBlocks.isEmpty) {
+            self.tasks = snap.tasks
+            self.timeBlocks = snap.timeBlocks
+            self.sessions = snap.sessions
+            saveToDisk()
+            return
+        }
+
         seedInitialDemoData()
         saveToDisk()
     }
 
     public func saveToDisk() {
-        let snapshot = FlowDatabaseSnapshot(
+        swiftDataRepo?.syncAll(tasks: tasks, blocks: timeBlocks, sessions: sessions)
+
+        let metaSnapshot = FlowDatabaseSnapshot(
+            schemaVersion: 2,
+            profile: profile,
+            tasks: swiftDataRepo == nil ? tasks : [],
+            timeBlocks: swiftDataRepo == nil ? timeBlocks : [],
+            sessions: swiftDataRepo == nil ? sessions : [],
+            preferences: preferences,
+            activeTimer: activeTimer,
+            categories: categories
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(metaSnapshot) {
+            try? data.write(to: metaStorageURL, options: [.atomic])
+        }
+
+        refreshDerivedIntegrations()
+    }
+
+    private func refreshDerivedIntegrations() {
+        SystemIntegrationService.shared.reindexSpotlightTasks(tasks)
+
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let valid = AnalyticsEngine.validSessions(from: sessions, minimumValidMinutes: preferences.minimumValidMinutes)
+        let dayMap = AnalyticsEngine.dailySecondsMap(sessions: valid, calendar: cal)
+        let todayMinutes = Int(round(Double(dayMap[todayStart, default: 0]) / 60.0))
+        let pending = tasks.filter { !$0.isCompleted }
+        let completedToday = tasks.filter {
+            guard $0.isCompleted, let cAt = $0.completedAt else { return false }
+            return cal.isDateInToday(cAt)
+        }.count
+
+        LiveActivityManager.shared.publishWidgetSummary(
+            todayFocusMinutes: todayMinutes,
+            dailyGoalMinutes: preferences.dailyGoalMinutes,
+            pendingTasksCount: pending.count,
+            completedTasksToday: completedToday,
+            topTaskTitle: pending.first?.title ?? "今日待办已全部完成"
+        )
+    }
+
+    // MARK: - Full JSON Backup Export / Import (Files & iCloud Drive)
+
+    public func exportFullBackupData() -> Data {
+        let full = FlowDatabaseSnapshot(
+            schemaVersion: 2,
+            profile: profile,
             tasks: tasks,
             timeBlocks: timeBlocks,
             sessions: sessions,
@@ -89,13 +301,27 @@ public final class FlowStore: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(snapshot) {
-            try? data.write(to: storageURL, options: [.atomic])
-        }
+        return (try? encoder.encode(full)) ?? Data()
+    }
+
+    public func importFullBackupData(_ data: Data) throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(FlowDatabaseSnapshot.self, from: data)
+        self.profile = decoded.profile
+        self.tasks = decoded.tasks
+        self.timeBlocks = decoded.timeBlocks
+        self.sessions = decoded.sessions
+        self.preferences = decoded.preferences
+        self.categories = decoded.categories.isEmpty ? categories : decoded.categories
+        saveToDisk()
+        triggerSuccessHaptic()
     }
 
     public func clearAllData() {
         cancelScheduledTimerNotification()
+        AmbientAudioService.shared.stop()
+        LiveActivityManager.shared.endAllActivities()
         tasks = []
         timeBlocks = []
         sessions = []
@@ -110,6 +336,8 @@ public final class FlowStore: ObservableObject {
 
     public func resetDemoData() {
         cancelScheduledTimerNotification()
+        AmbientAudioService.shared.stop()
+        LiveActivityManager.shared.endAllActivities()
         seedInitialDemoData()
         saveToDisk()
     }
@@ -124,7 +352,7 @@ public final class FlowStore: ObservableObject {
 
         let t1 = TaskItem(
             title: "梳理核心章节知识框架与笔记",
-            notes: "对照考纲提炼三层结构与典型案例",
+            notes: "对照提纲提炼三层结构与典型案例",
             category: "专业精读",
             priority: .high,
             isCompleted: false,
@@ -133,12 +361,13 @@ public final class FlowStore: ObservableObject {
             subtasks: [
                 SubtaskItem(title: "整理核心概念演进脉络", isCompleted: true),
                 SubtaskItem(title: "归纳 3 个典型实践案例", isCompleted: false),
-                SubtaskItem(title: "默写框架结构图", isCompleted: false)
-            ]
+                SubtaskItem(title: "默写总体结构图", isCompleted: false)
+            ],
+            sortOrder: 0
         )
 
         let t2 = TaskItem(
-            title: "完成快题方案草图与空间推敲",
+            title: "完成方案草图与空间节点推敲",
             notes: "严格控制总平面与轴测表达时间配比",
             category: "方案设计",
             priority: .high,
@@ -146,29 +375,32 @@ public final class FlowStore: ObservableObject {
             estimatedPomodoros: 3,
             dueDate: todayStart,
             subtasks: [
-                SubtaskItem(title: "基地场地分析与功能分区", isCompleted: true),
-                SubtaskItem(title: "路网结构与核心节点深化", isCompleted: false)
-            ]
+                SubtaskItem(title: "场地分析与功能分区", isCompleted: true),
+                SubtaskItem(title: "轴线结构与核心节点深化", isCompleted: false)
+            ],
+            sortOrder: 1
         )
 
         let t3 = TaskItem(
-            title: "复盘本周错题与重点文献摘录",
+            title: "复盘本周重点文献与专题摘录",
             notes: "补充近两年前沿专题论述要点",
             category: "核心专注",
             priority: .medium,
             isCompleted: false,
             estimatedPomodoros: 2,
-            dueDate: cal.date(byAdding: .day, value: 1, to: todayStart)
+            dueDate: cal.date(byAdding: .day, value: 1, to: todayStart),
+            sortOrder: 2
         )
 
         let t4 = TaskItem(
-            title: "整理书桌与导出下周日历计划",
+            title: "整理桌面与规划明日时间块",
             category: "日常事务",
             priority: .low,
             isCompleted: true,
-            completedAt: timeToday(8, 50),
+            completedAt: timeToday(8, 40),
             estimatedPomodoros: 1,
-            dueDate: todayStart
+            dueDate: todayStart,
+            sortOrder: 3
         )
 
         self.tasks = [t1, t2, t3, t4]
@@ -243,7 +475,6 @@ public final class FlowStore: ObservableObject {
         }
 
         self.sessions = seededSessions.sorted { $0.startedAt > $1.startedAt }
-        self.preferences = TimerPreferences()
         self.activeTimer = ActiveTimerSnapshot(
             phase: .idle,
             mode: .pomodoro,
@@ -252,15 +483,25 @@ public final class FlowStore: ObservableObject {
         )
     }
 
-    // MARK: - Task CRUD
+    // MARK: - Task & Profile Operations
+
+    public func updateProfile(_ updated: UserProfile) {
+        self.profile = updated
+        saveToDisk()
+    }
 
     public func addTask(_ task: TaskItem, scheduleToday: Bool = false) {
-        tasks.insert(task, at: 0)
-        if !categories.contains(task.category) && !task.category.isEmpty {
-            categories.append(task.category)
+        var item = task
+        item.sortOrder = 0
+        for idx in tasks.indices {
+            tasks[idx].sortOrder += 1
+        }
+        tasks.insert(item, at: 0)
+        if !categories.contains(item.category) && !item.category.isEmpty {
+            categories.append(item.category)
         }
         if scheduleToday {
-            scheduleTaskIntoNextAvailableSlot(task, on: Date())
+            scheduleTaskIntoNextAvailableSlot(item, on: Date())
         }
         saveToDisk()
     }
@@ -278,11 +519,34 @@ public final class FlowStore: ObservableObject {
         saveToDisk()
     }
 
+    public func moveTasks(in subset: [TaskItem], from source: IndexSet, to destination: Int) {
+        var reordered = subset
+        reordered.move(fromOffsets: source, toOffset: destination)
+        let orderMap = Dictionary(uniqueKeysWithValues: reordered.enumerated().map { ($0.element.id, $0.offset) })
+        for idx in tasks.indices {
+            if let newOrder = orderMap[tasks[idx].id] {
+                tasks[idx].sortOrder = newOrder
+            }
+        }
+        tasks.sort { $0.sortOrder < $1.sortOrder }
+        saveToDisk()
+    }
+
     public func toggleTaskCompletion(_ taskId: UUID) {
         guard let idx = tasks.firstIndex(where: { $0.id == taskId }) else { return }
         tasks[idx].isCompleted.toggle()
-        tasks[idx].completedAt = tasks[idx].isCompleted ? Date() : nil
-        triggerLightHaptic()
+        let nowCompleted = tasks[idx].isCompleted
+        tasks[idx].completedAt = nowCompleted ? Date() : nil
+
+        if let remId = tasks[idx].externalReminderIdentifier {
+            EventKitService.shared.markSystemReminderCompleted(identifier: remId, completed: nowCompleted)
+        }
+
+        if nowCompleted {
+            triggerSuccessHaptic()
+        } else {
+            triggerLightHaptic()
+        }
         saveToDisk()
     }
 
@@ -313,12 +577,75 @@ public final class FlowStore: ObservableObject {
         return Int(round(Double(totalSec) / Double(unitSec)))
     }
 
+    // MARK: - Native EventKit Bridges
+
+    public func refreshSystemCalendarEvents(for date: Date) {
+        guard preferences.overlaySystemCalendar else {
+            systemCalendarEvents = []
+            return
+        }
+        systemCalendarEvents = EventKitService.shared.fetchEvents(for: date)
+    }
+
+    public func requestAndLoadSystemCalendar(for date: Date) async -> Bool {
+        let granted = await EventKitService.shared.requestCalendarFullAccess()
+        if granted {
+            preferences.overlaySystemCalendar = true
+            systemCalendarEvents = EventKitService.shared.fetchEvents(for: date)
+            saveToDisk()
+        }
+        return granted
+    }
+
+    public func syncBlockToAppleCalendar(_ block: TimeBlock) async throws {
+        let eventId = try await EventKitService.shared.syncTimeBlockToSystemCalendar(block)
+        if let idx = timeBlocks.firstIndex(where: { $0.id == block.id }), !eventId.isEmpty {
+            timeBlocks[idx].syncedCalendarEventIdentifier = eventId
+            saveToDisk()
+        }
+        triggerSuccessHaptic()
+    }
+
+    public func importIncompleteAppleReminders() async -> Int {
+        let items = await EventKitService.shared.fetchIncompleteSystemReminders()
+        guard !items.isEmpty else { return 0 }
+
+        let existingExtIds = Set(tasks.compactMap { $0.externalReminderIdentifier })
+        var importedCount = 0
+
+        for item in items where !existingExtIds.contains(item.id) {
+            let newTask = TaskItem(
+                title: item.title,
+                notes: item.notes,
+                category: "日常事务",
+                priority: item.priority,
+                estimatedPomodoros: 1,
+                dueDate: item.dueDate,
+                externalReminderIdentifier: item.id
+            )
+            tasks.insert(newTask, at: 0)
+            importedCount += 1
+        }
+
+        if importedCount > 0 {
+            saveToDisk()
+            triggerSuccessHaptic()
+        }
+        return importedCount
+    }
+
     // MARK: - Calendar & TimeBlock Operations
 
     public func addTimeBlock(_ block: TimeBlock) {
         timeBlocks.append(block)
         timeBlocks.sort { $0.startAt < $1.startAt }
         saveToDisk()
+
+        if preferences.autoWriteBlocksToSystemCalendar {
+            Task {
+                try? await syncBlockToAppleCalendar(block)
+            }
+        }
     }
 
     public func updateTimeBlock(_ block: TimeBlock) {
@@ -326,6 +653,12 @@ public final class FlowStore: ObservableObject {
         timeBlocks[idx] = block
         timeBlocks.sort { $0.startAt < $1.startAt }
         saveToDisk()
+
+        if block.syncedCalendarEventIdentifier != nil || preferences.autoWriteBlocksToSystemCalendar {
+            Task {
+                try? await syncBlockToAppleCalendar(block)
+            }
+        }
     }
 
     public func deleteTimeBlock(_ blockId: UUID) {
@@ -344,7 +677,7 @@ public final class FlowStore: ObservableObject {
             .sorted { $0.startAt < $1.startAt }
 
         let baseHour = cal.isDateInToday(dayStart)
-            ? max(9, min(21, cal.component(.hour, from: Date()) + 1))
+            ? max(8, min(21, cal.component(.hour, from: Date()) + 1))
             : 9
         var candidateStart = cal.date(bySettingHour: baseHour, minute: 0, second: 0, of: dayStart) ?? dayStart
         let durationSec = TimeInterval(max(25, task.estimatedPomodoros * preferences.focusMinutes) * 60)
@@ -370,7 +703,23 @@ public final class FlowStore: ObservableObject {
         triggerLightHaptic()
     }
 
-    // MARK: - Anti-Drift Pomodoro State Machine
+    // MARK: - Anti-Drift Pomodoro + Live Activity + Ambient Audio Engine
+
+    private var currentBoundTaskTitle: String {
+        if let tid = activeTimer.selectedTaskId,
+           let task = tasks.first(where: { $0.id == tid }) {
+            return task.title
+        }
+        return "即兴专注"
+    }
+
+    private var currentBoundCategory: String {
+        if let tid = activeTimer.selectedTaskId,
+           let task = tasks.first(where: { $0.id == tid }) {
+            return task.category
+        }
+        return "核心专注"
+    }
 
     public func launchFocus(for task: TaskItem?, timeBlock: TimeBlock? = nil) {
         if activeTimer.phase == .idle {
@@ -382,6 +731,7 @@ public final class FlowStore: ObservableObject {
             activeTimer.selectedTaskId = task?.id ?? timeBlock?.taskId
             activeTimer.selectedTimeBlockId = timeBlock?.id
             selectedTab = .timer
+            syncLiveActivityState()
             saveToDisk()
         }
     }
@@ -397,7 +747,26 @@ public final class FlowStore: ObservableObject {
         preferences = updated
         if activeTimer.phase == .idle {
             activeTimer.plannedDurationSeconds = updated.focusMinutes * 60
+        } else if activeTimer.phase == .focusing {
+            syncAmbientAudio()
+            syncLiveActivityState()
         }
+        saveToDisk()
+    }
+
+    public func setAmbientPreset(_ preset: AmbientSoundPreset) {
+        preferences.ambientPreset = preset
+        if activeTimer.phase == .focusing {
+            syncAmbientAudio()
+        } else {
+            AmbientAudioService.shared.stop()
+        }
+        saveToDisk()
+    }
+
+    public func setAmbientVolume(_ volume: Double) {
+        preferences.ambientVolume = volume
+        AmbientAudioService.shared.updateVolume(volume)
         saveToDisk()
     }
 
@@ -417,12 +786,19 @@ public final class FlowStore: ObservableObject {
         if activeTimer.mode == .pomodoro {
             let target = current.addingTimeInterval(TimeInterval(durationSec))
             activeTimer.phaseTargetEndAt = target
-            scheduleTimerNotification(at: target, title: "专注完成", body: "干得漂亮！站起来活动一下，开始休息吧。")
+            scheduleTimerNotification(
+                at: target,
+                title: "专注完成 · \(currentBoundTaskTitle)",
+                body: "长按通知可直接开启休息或再来一轮专注。",
+                includeActions: true
+            )
         } else {
             activeTimer.phaseTargetEndAt = nil
             cancelScheduledTimerNotification()
         }
 
+        syncAmbientAudio()
+        syncLiveActivityState(at: current)
         triggerLightHaptic()
         saveToDisk()
     }
@@ -438,6 +814,13 @@ public final class FlowStore: ObservableObject {
         activeTimer.currentRunStartedAt = nil
         activeTimer.phaseTargetEndAt = nil
         cancelScheduledTimerNotification()
+
+        AmbientAudioService.shared.pauseAudio(
+            taskTitle: currentBoundTaskTitle,
+            durationSeconds: activeTimer.plannedDurationSeconds,
+            elapsedSeconds: elapsed
+        )
+        syncLiveActivityState(at: current)
         triggerLightHaptic()
         saveToDisk()
     }
@@ -455,11 +838,15 @@ public final class FlowStore: ObservableObject {
             let remaining = max(1, activeTimer.plannedDurationSeconds - activeTimer.accumulatedElapsedSeconds)
             let target = current.addingTimeInterval(TimeInterval(remaining))
             activeTimer.phaseTargetEndAt = target
-            let notifTitle = restoredPhase.isBreak ? "休息结束" : "专注完成"
+            let notifTitle = restoredPhase.isBreak ? "休息结束" : "专注完成 · \(currentBoundTaskTitle)"
             let notifBody = restoredPhase.isBreak ? "休息时间到，准备好开启下一轮心流了吗？" : "本轮番茄专注已完成！"
-            scheduleTimerNotification(at: target, title: notifTitle, body: notifBody)
+            scheduleTimerNotification(at: target, title: notifTitle, body: notifBody, includeActions: !restoredPhase.isBreak)
         }
 
+        if restoredPhase == .focusing {
+            syncAmbientAudio()
+        }
+        syncLiveActivityState(at: current)
         triggerLightHaptic()
         saveToDisk()
     }
@@ -485,7 +872,7 @@ public final class FlowStore: ObservableObject {
             )
         }
 
-        if markCompleted && activeTimer.mode == .pomodoro {
+        if markCompleted && activeTimer.mode == .pomodoro && preferences.autoStartBreak {
             transitionToBreak(at: current)
         } else {
             resetToIdle()
@@ -509,7 +896,11 @@ public final class FlowStore: ObservableObject {
                     durationSeconds: activeTimer.plannedDurationSeconds,
                     status: .completed
                 )
-                transitionToBreak(at: current)
+                if preferences.autoStartBreak {
+                    transitionToBreak(at: current)
+                } else {
+                    resetToIdle()
+                }
             } else {
                 resetToIdle()
             }
@@ -537,7 +928,7 @@ public final class FlowStore: ObservableObject {
             pendingAttributionSessionId = session.id
         }
 
-        triggerLightHaptic()
+        triggerSuccessHaptic()
         saveToDisk()
     }
 
@@ -553,6 +944,8 @@ public final class FlowStore: ObservableObject {
     }
 
     private func transitionToBreak(at current: Date) {
+        AmbientAudioService.shared.stop()
+
         let nextCycle = activeTimer.completedFocusCycles + 1
         let isLong = (nextCycle % max(2, preferences.cyclesBeforeLongBreak)) == 0
         let breakPhase: TimerPhase = isLong ? .longBreak : .shortBreak
@@ -571,12 +964,17 @@ public final class FlowStore: ObservableObject {
         scheduleTimerNotification(
             at: target,
             title: isLong ? "长休息结束" : "短休息结束",
-            body: "休息完成，随时开启下一轮专注。"
+            body: "休息完成，随时开启下一轮专注。",
+            includeActions: false
         )
+        syncLiveActivityState(at: current)
         saveToDisk()
     }
 
     private func resetToIdle() {
+        AmbientAudioService.shared.stop()
+        LiveActivityManager.shared.endAllActivities()
+
         let preservedTask = activeTimer.selectedTaskId
         let preservedMode = activeTimer.mode
         let preservedCycles = activeTimer.completedFocusCycles
@@ -590,13 +988,38 @@ public final class FlowStore: ObservableObject {
         saveToDisk()
     }
 
-    // MARK: - Local Notifications & Haptics
+    private func syncAmbientAudio() {
+        guard activeTimer.phase == .focusing else {
+            AmbientAudioService.shared.stop()
+            return
+        }
+        AmbientAudioService.shared.startOrUpdate(
+            preset: preferences.ambientPreset,
+            volume: preferences.ambientVolume,
+            taskTitle: currentBoundTaskTitle,
+            durationSeconds: activeTimer.mode == .pomodoro ? activeTimer.plannedDurationSeconds : 0,
+            elapsedSeconds: activeTimer.currentElapsedSeconds(at: now)
+        )
+    }
+
+    private func syncLiveActivityState(at reference: Date = Date()) {
+        LiveActivityManager.shared.syncLiveActivity(
+            timer: activeTimer,
+            taskTitle: activeTimer.phase.isBreak ? activeTimer.phase.title : currentBoundTaskTitle,
+            category: currentBoundCategory,
+            totalCycles: preferences.cyclesBeforeLongBreak,
+            enabled: preferences.liveActivityEnabled,
+            now: reference
+        )
+    }
+
+    // MARK: - Notifications & Native Haptics
 
     private func requestNotificationPermissionIfNeeded() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    private func scheduleTimerNotification(at date: Date, title: String, body: String) {
+    private func scheduleTimerNotification(at date: Date, title: String, body: String, includeActions: Bool) {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [notificationIdentifier])
 
@@ -607,6 +1030,9 @@ public final class FlowStore: ObservableObject {
         content.title = title
         content.body = body
         content.sound = .default
+        if includeActions {
+            content.categoryIdentifier = SystemIntegrationService.timerCategoryIdentifier
+        }
 
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
         let request = UNNotificationRequest(identifier: notificationIdentifier, content: content, trigger: trigger)
@@ -618,9 +1044,16 @@ public final class FlowStore: ObservableObject {
     }
 
     private func triggerLightHaptic() {
+        guard preferences.hapticsEnabled else { return }
         #if canImport(UIKit)
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+    }
+
+    private func triggerSuccessHaptic() {
+        guard preferences.hapticsEnabled else { return }
+        #if canImport(UIKit)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
         #endif
     }
 }

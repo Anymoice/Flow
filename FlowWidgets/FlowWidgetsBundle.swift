@@ -1,0 +1,288 @@
+import WidgetKit
+import SwiftUI
+import ActivityKit
+
+@main
+struct FlowWidgetsBundle: WidgetBundle {
+    var body: some Widget {
+        FlowTodayFocusWidget()
+        FlowFocusLiveActivity()
+    }
+}
+
+// MARK: - 1. Home Screen & Lock Screen Native WidgetKit Widgets
+
+struct FlowWidgetEntry: TimelineEntry {
+    let date: Date
+    let snapshot: FlowWidgetSummarySnapshot
+}
+
+struct FlowWidgetProvider: TimelineProvider {
+    func placeholder(in context: Context) -> FlowWidgetEntry {
+        FlowWidgetEntry(
+            date: Date(),
+            snapshot: FlowWidgetSummarySnapshot(
+                todayFocusMinutes: 75,
+                dailyGoalMinutes: 150,
+                pendingTasksCount: 3,
+                completedTasksToday: 2,
+                topTaskTitle: "梳理核心章节知识框架"
+            )
+        )
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (FlowWidgetEntry) -> Void) {
+        let snap = FlowWidgetSummarySnapshot.load()
+        completion(FlowWidgetEntry(date: Date(), snapshot: snap))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<FlowWidgetEntry>) -> Void) {
+        let snap = FlowWidgetSummarySnapshot.load()
+        let entry = FlowWidgetEntry(date: Date(), snapshot: snap)
+        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
+        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    }
+}
+
+struct FlowTodayFocusWidget: Widget {
+    let kind: String = "FlowTodayFocusWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: FlowWidgetProvider()) { entry in
+            FlowTodayWidgetEntryView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Flow 今日心流")
+        .description("在主屏幕或锁屏查看今日专注目标完成度与首要待办。")
+        .supportedFamilies([
+            .systemSmall,
+            .systemMedium,
+            .accessoryCircular,
+            .accessoryRectangular
+        ])
+    }
+}
+
+private struct FlowTodayWidgetEntryView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: FlowWidgetEntry
+
+    private var progress: Double {
+        let goal = Double(max(15, entry.snapshot.dailyGoalMinutes))
+        return min(1.0, Double(entry.snapshot.todayFocusMinutes) / goal)
+    }
+
+    var body: some View {
+        switch family {
+        case .accessoryCircular:
+            Gauge(value: progress) {
+                Image(systemName: "timer")
+            } currentValueLabel: {
+                Text("\(entry.snapshot.todayFocusMinutes)")
+                    .font(.caption2.monospacedDigit())
+            }
+            .gaugeStyle(.accessoryCircular)
+
+        case .accessoryRectangular:
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: "timer")
+                    Text("今日 \(entry.snapshot.todayFocusMinutes)/\(entry.snapshot.dailyGoalMinutes) 分钟")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                }
+                Text(entry.snapshot.topTaskTitle)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+            }
+
+        case .systemMedium:
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("FLOW")
+                        .font(.caption2.weight(.bold))
+                        .tracking(1.3)
+                        .foregroundStyle(.secondary)
+
+                    Text("\(entry.snapshot.todayFocusMinutes) 分钟")
+                        .font(.title2.monospacedDigit().weight(.bold))
+
+                    ProgressView(value: progress)
+                        .tint(.primary)
+
+                    Text("目标 \(entry.snapshot.dailyGoalMinutes) 分钟 · 待办 \(entry.snapshot.pendingTasksCount) 项")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("当前焦点", systemImage: "checklist")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Text(entry.snapshot.topTaskTitle)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(2)
+
+                    Spacer(minLength: 0)
+
+                    Text("今日已完成 \(entry.snapshot.completedTasksToday) 项")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+        default:
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("FLOW")
+                        .font(.caption2.weight(.bold))
+                        .tracking(1.2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: "timer")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 2)
+
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("\(entry.snapshot.todayFocusMinutes)")
+                        .font(.system(size: 30, weight: .bold).monospacedDigit())
+                    Text("分钟")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                ProgressView(value: progress)
+                    .tint(.primary)
+
+                Text(entry.snapshot.topTaskTitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+// MARK: - 2. Dynamic Island & Lock Screen Live Activity (ActivityKit)
+
+struct FlowFocusLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: FlowFocusAttributes.self) { context in
+            LockScreenLiveActivityBanner(state: context.state, modeLabel: context.attributes.modeLabel)
+                .containerBackground(.fill.tertiary, for: .widget)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(context.state.isPaused ? Color.orange : Color.primary)
+                            .frame(width: 7, height: 7)
+                        Text(context.state.phaseTitle)
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+
+                DynamicIslandExpandedRegion(.trailing) {
+                    LiveTimerText(state: context.state, font: .title3.monospacedDigit().weight(.semibold))
+                }
+
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(context.state.taskTitle)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+
+                        HStack {
+                            Text("\(context.state.category) · 第 \(context.state.cycleIndex)/\(context.state.totalCycles) 轮")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(context.attributes.modeLabel)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            } compactLeading: {
+                Image(systemName: context.state.isPaused ? "pause.circle.fill" : "timer")
+                    .font(.caption)
+            } compactTrailing: {
+                LiveTimerText(state: context.state, font: .caption2.monospacedDigit().weight(.semibold))
+                    .frame(maxWidth: 52)
+            } minimal: {
+                Image(systemName: "timer")
+                    .font(.caption2)
+            }
+        }
+    }
+}
+
+private struct LockScreenLiveActivityBanner: View {
+    let state: FlowFocusAttributes.ContentState
+    let modeLabel: String
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(state.isPaused ? Color.orange : Color.primary)
+                        .frame(width: 7, height: 7)
+                    Text("FLOW · \(state.phaseTitle)")
+                        .font(.caption2.weight(.bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text(state.taskTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+
+                Text("\(state.category) · 循环 \(state.cycleIndex)/\(state.totalCycles) · \(modeLabel)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            LiveTimerText(state: state, font: .system(size: 28, weight: .light).monospacedDigit())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+    }
+}
+
+private struct LiveTimerText: View {
+    let state: FlowFocusAttributes.ContentState
+    let font: Font
+
+    private var timerRange: ClosedRange<Date> {
+        let safeEnd = max(state.startDate.addingTimeInterval(1), state.endDate)
+        return state.startDate...safeEnd
+    }
+
+    private func formatStatic(_ secs: Int) -> String {
+        let clamped = max(0, secs)
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+
+    var body: some View {
+        if state.isPaused {
+            Text(formatStatic(state.pausedRemainingSeconds))
+                .font(font)
+                .multilineTextAlignment(.trailing)
+        } else {
+            Text(timerInterval: timerRange, countsDown: state.countsDown)
+                .font(font)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+}

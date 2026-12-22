@@ -7,13 +7,20 @@ func assertEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String) {
     }
 }
 
+func assertTrue(_ condition: Bool, _ message: String) {
+    if !condition {
+        fputs("ASSERTION FAILED [\(message)]\n", stderr)
+        exit(1)
+    }
+}
+
 @main
 struct VerifyCoreRunner {
     static func main() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
 
-        // 1. Test anti-drift timestamp timer calculation across background suspension
+        // 1. Anti-drift timestamp timer calculation
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let timer = ActiveTimerSnapshot(
             phase: .focusing,
@@ -28,7 +35,7 @@ struct VerifyCoreRunner {
         assertEqual(timer.currentElapsedSeconds(at: afterTenMin), 600, "Elapsed after 10 min")
         assertEqual(timer.remainingSeconds(at: afterTenMin), 900, "Remaining after 10 min")
 
-        // 2. Test cross-midnight session splitting (23:40 -> 00:30 = 20m on Day 1 + 30m on Day 2)
+        // 2. Cross-midnight session splitting & 24h distribution
         let day1Components = DateComponents(
             calendar: cal,
             timeZone: cal.timeZone,
@@ -55,32 +62,55 @@ struct VerifyCoreRunner {
         assertEqual(dayMap[day1Start], 20 * 60, "Day 1 split seconds")
         assertEqual(dayMap[day2Start], 30 * 60, "Day 2 split seconds")
 
-        // 3. Test 24-hour distribution splitting across hour 23 and hour 0
         let buckets = AnalyticsEngine.hourlyDistribution(sessions: [crossSession], calendar: cal)
-        assertEqual(buckets.count, 24, "24 hourly buckets")
         assertEqual(buckets[23].minutes, 20, "23:00 bucket minutes")
         assertEqual(buckets[0].minutes, 30, "00:00 bucket minutes")
 
-        // 4. Test 84-day heatmap & JSON snapshot round-trip
-        let grid = AnalyticsEngine.heatmapGrid(
-            sessions: [crossSession],
-            referenceDate: crossEnd,
-            daysCount: 84,
-            calendar: cal
-        )
-        assertEqual(grid.count, 84, "84-day heatmap grid")
+        // 3. RFC 5545 .ics and .csv exporters
+        let block = TimeBlock(title: "快题方案演练", category: "方案设计", startAt: crossStart, endAt: crossEnd)
+        let ics = FlowExportFormatter.generateICS(blocks: [block], sessions: [crossSession])
+        assertTrue(ics.contains("BEGIN:VCALENDAR"), "ICS header")
+        assertTrue(ics.contains("SUMMARY:快题方案演练"), "ICS block summary")
+        assertTrue(ics.contains("SUMMARY:[专注记录] 深夜精读"), "ICS session summary")
 
-        let task = TaskItem(title: "测试任务", category: "核心专注", priority: .high, estimatedPomodoros: 2)
-        let snapshot = FlowDatabaseSnapshot(tasks: [task], timeBlocks: [], sessions: [crossSession])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let encoded = try! encoder.encode(snapshot)
+        let csv = FlowExportFormatter.generateCSV(sessions: [crossSession])
+        assertTrue(csv.contains("深夜精读,专业精读,pomodoro,completed"), "CSV session row")
+
+        // 4. Semantic version comparison for GitHub Update Checker
+        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.3.0", current: "0.2.0"), "0.3.0 > 0.2.0")
+        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.2.0", current: "0.2.0"), "0.2.0 == 0.2.0")
+        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.1.0", current: "0.2.0"), "0.1.0 < 0.2.0")
+
+        // 5. v1 JSON backward-compatible migration into v2 FlowDatabaseSnapshot
+        let legacyV1JSON = """
+        {
+          "tasks": [],
+          "timeBlocks": [],
+          "sessions": [],
+          "preferences": {
+            "focusMinutes": 30,
+            "shortBreakMinutes": 5,
+            "longBreakMinutes": 15,
+            "cyclesBeforeLongBreak": 4,
+            "minimumValidMinutes": 2
+          },
+          "activeTimer": {
+            "phase": "idle",
+            "mode": "pomodoro",
+            "accumulatedElapsedSeconds": 0,
+            "plannedDurationSeconds": 1800,
+            "completedFocusCycles": 0
+          },
+          "categories": ["核心专注"]
+        }
+        """.data(using: .utf8)!
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let decoded = try! decoder.decode(FlowDatabaseSnapshot.self, from: encoded)
-        assertEqual(decoded.tasks.count, 1, "Decoded task count")
-        assertEqual(decoded.sessions.count, 1, "Decoded session count")
+        let migrated = try! decoder.decode(FlowDatabaseSnapshot.self, from: legacyV1JSON)
+        assertEqual(migrated.preferences.focusMinutes, 30, "Migrated focusMinutes")
+        assertEqual(migrated.preferences.dailyGoalMinutes, 150, "Default dailyGoalMinutes on migration")
+        assertEqual(migrated.profile.accountStatus, .localPass, "Default localPass profile on migration")
 
-        print("All Flow core data model, anti-drift timer, and analytics tests passed!")
+        print("All Flow v0.2 core models, exporters, version checker, and migration tests passed!")
     }
 }

@@ -1,4 +1,6 @@
 import SwiftUI
+import TipKit
+import CoreSpotlight
 
 @main
 struct FlowApp: App {
@@ -10,6 +12,15 @@ struct FlowApp: App {
             ContentView()
                 .environmentObject(store)
                 .tint(FlowTheme.accent)
+                .preferredColorScheme(store.preferredColorScheme)
+                .task {
+                    try? Tips.configure([
+                        .displayFrequency(.immediate)
+                    ])
+                }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    store.handleSpotlightContinuation(activity)
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         store.handleSceneBecameActive()

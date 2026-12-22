@@ -3,9 +3,28 @@ import UIKit
 
 private enum TodoFilter: String, CaseIterable, Identifiable {
     case active = "待完成"
-    case today = "今日"
-    case high = "高优"
+    case today = "今日排期"
+    case high = "高优先级"
     case completed = "已完成"
+    case all = "全部事项"
+
+    var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .active: return "circle"
+        case .today: return "sun.max"
+        case .high: return "exclamationmark.circle"
+        case .completed: return "checkmark.circle"
+        case .all: return "tray.full"
+        }
+    }
+}
+
+private enum TodoSortMode: String, CaseIterable, Identifiable {
+    case manual = "手动排序"
+    case priority = "按优先级"
+    case workload = "按预估番茄"
 
     var id: String { rawValue }
 }
@@ -13,39 +32,67 @@ private enum TodoFilter: String, CaseIterable, Identifiable {
 struct TodoListView: View {
     @EnvironmentObject private var store: FlowStore
     @State private var selectedFilter: TodoFilter = .active
+    @State private var sortMode: TodoSortMode = .manual
+    @State private var selectedCategoryFilter: String?
+    @State private var searchText: String = ""
     @State private var quickTitle: String = ""
     @State private var editingTask: TaskItem?
     @State private var showingNewTaskSheet = false
-    @State private var toastMessage: String?
+    @State private var bannerNotice: String?
 
     private var filteredTasks: [TaskItem] {
         let cal = Calendar.current
-        return store.tasks
-            .filter { task in
-                switch selectedFilter {
-                case .active:
-                    return !task.isCompleted
-                case .today:
-                    guard !task.isCompleted else { return false }
-                    if let due = task.dueDate, cal.isDateInToday(due) { return true }
-                    return store.timeBlocks.contains {
-                        $0.taskId == task.id && cal.isDateInToday($0.startAt)
-                    }
-                case .high:
-                    return !task.isCompleted && task.priority == .high
-                case .completed:
-                    return task.isCompleted
-                }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let base = store.tasks.filter { task in
+            if let cat = selectedCategoryFilter, task.category != cat {
+                return false
             }
-            .sorted { lhs, rhs in
-                if lhs.isCompleted != rhs.isCompleted {
-                    return !lhs.isCompleted
+            if !query.isEmpty {
+                let hitTitle = task.title.lowercased().contains(query)
+                let hitCat = task.category.lowercased().contains(query)
+                let hitNotes = task.notes.lowercased().contains(query)
+                if !(hitTitle || hitCat || hitNotes) { return false }
+            }
+
+            switch selectedFilter {
+            case .active:
+                return !task.isCompleted
+            case .today:
+                guard !task.isCompleted else { return false }
+                if let due = task.dueDate, cal.isDateInToday(due) { return true }
+                return store.timeBlocks.contains {
+                    $0.taskId == task.id && cal.isDateInToday($0.startAt)
                 }
+            case .high:
+                return !task.isCompleted && task.priority == .high
+            case .completed:
+                return task.isCompleted
+            case .all:
+                return true
+            }
+        }
+
+        return base.sorted { lhs, rhs in
+            if lhs.isCompleted != rhs.isCompleted {
+                return !lhs.isCompleted
+            }
+            switch sortMode {
+            case .manual:
+                if lhs.sortOrder != rhs.sortOrder { return lhs.sortOrder < rhs.sortOrder }
+                return lhs.createdAt > rhs.createdAt
+            case .priority:
                 if lhs.priority.sortRank != rhs.priority.sortRank {
                     return lhs.priority.sortRank < rhs.priority.sortRank
                 }
                 return lhs.createdAt > rhs.createdAt
+            case .workload:
+                if lhs.estimatedPomodoros != rhs.estimatedPomodoros {
+                    return lhs.estimatedPomodoros > rhs.estimatedPomodoros
+                }
+                return lhs.createdAt > rhs.createdAt
             }
+        }
     }
 
     private var todayFocusMinutes: Int {
@@ -63,48 +110,57 @@ struct TodoListView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                headerSummaryStrip
+            List {
+                Section {
+                    HStack(spacing: 16) {
+                        Gauge(
+                            value: min(Double(todayFocusMinutes), Double(store.preferences.dailyGoalMinutes)),
+                            in: 0...Double(max(15, store.preferences.dailyGoalMinutes))
+                        ) {
+                            Image(systemName: "flame.fill")
+                        } currentValueLabel: {
+                            Text("\(Int(min(100, round(Double(todayFocusMinutes) / Double(max(1, store.preferences.dailyGoalMinutes)) * 100))))%")
+                                .font(.caption2.monospacedDigit())
+                        }
+                        .gaugeStyle(.accessoryCircularCapacity)
+                        .tint(.primary)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(TodoFilter.allCases) { filter in
-                            Button {
-                                selectedFilter = filter
-                            } label: {
-                                Text(filter.rawValue)
-                                    .font(.subheadline.weight(selectedFilter == filter ? .semibold : .regular))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        selectedFilter == filter
-                                            ? FlowTheme.accent
-                                            : Color(uiColor: .secondarySystemGroupedBackground),
-                                        in: Capsule()
-                                    )
-                                    .foregroundStyle(selectedFilter == filter ? .white : .primary)
-                            }
-                            .buttonStyle(.plain)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("今日已专注 \(FlowTheme.formatDurationMinutes(todayFocusMinutes))")
+                                .font(.subheadline.weight(.semibold))
+                            let pending = store.tasks.filter { !$0.isCompleted }
+                            let estTotal = pending.reduce(0) { $0 + $1.estimatedPomodoros }
+                            Text("剩余 \(pending.count) 项待办 · 预估 \(estTotal) 番茄 · 目标 \(store.preferences.dailyGoalMinutes) 分钟")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, 2)
+
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus.circle")
+                            .foregroundStyle(.secondary)
+                        TextField("快速新建待办（回车直接创建）…", text: $quickTitle)
+                            .submitLabel(.done)
+                            .onSubmit(submitQuickTask)
+                        if !quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("添加", action: submitQuickTask)
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
                 }
 
-                quickAddBar
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-
-                if filteredTasks.isEmpty {
-                    ContentUnavailableView(
-                        selectedFilter == .completed ? "暂无已完成任务" : "当前列表已清空",
-                        systemImage: "checkmark.circle",
-                        description: Text("可以在上方快速添加任务，或点击右上角配置详细预估番茄数与日程。")
-                    )
-                } else {
-                    List {
+                Section {
+                    if filteredTasks.isEmpty {
+                        ContentUnavailableView(
+                            searchText.isEmpty ? "没有匹配的待办事项" : "未找到“\(searchText)”",
+                            systemImage: "checklist.checked",
+                            description: Text("可在上方输入框直接回车添加，或从右上角菜单一键导入 iOS 系统提醒事项。")
+                        )
+                        .listRowBackground(Color.clear)
+                    } else {
                         ForEach(filteredTasks) { task in
-                            TaskRowCard(
+                            NativeTaskRow(
                                 task: task,
                                 completedPomodoros: store.completedPomodorosCount(for: task.id),
                                 isScheduledToday: store.timeBlocks.contains {
@@ -115,62 +171,93 @@ struct TodoListView: View {
                                 onStartFocus: { store.launchFocus(for: task) },
                                 onScheduleToday: {
                                     store.scheduleTaskIntoNextAvailableSlot(task, on: Date())
-                                    showToast("已排入今日日历空闲时段")
+                                    notifyBanner("已排入今日日历空闲时段")
                                 },
-                                onEdit: { editingTask = task }
+                                onEdit: { editingTask = task },
+                                onDelete: { store.deleteTask(task.id) }
                             )
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    store.deleteTask(task.id)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-
-                                Button {
-                                    editingTask = task
-                                } label: {
-                                    Label("编辑", systemImage: "pencil")
-                                }
-                                .tint(.gray)
-                            }
-                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                Button {
-                                    store.scheduleTaskIntoNextAvailableSlot(task, on: Date())
-                                    showToast("已排入今日日历")
-                                } label: {
-                                    Label("排入日历", systemImage: "calendar.badge.plus")
-                                }
-                                .tint(FlowTheme.accent)
-                            }
+                        }
+                        .onMove { source, destination in
+                            sortMode = .manual
+                            store.moveTasks(in: filteredTasks, from: source, to: destination)
                         }
                     }
-                    .listStyle(.plain)
+                } header: {
+                    HStack {
+                        Text(selectedFilter.rawValue)
+                        if let cat = selectedCategoryFilter {
+                            Text("· \(cat)")
+                        }
+                        Spacer()
+                        Text("\(filteredTasks.count) 项")
+                            .monospacedDigit()
+                    }
                 }
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Flow")
+            .listStyle(.insetGrouped)
+            .searchable(text: $searchText, prompt: "搜索待办、分类或备注")
+            .navigationTitle("待办")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
+                    EditButton()
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("视图过滤", selection: $selectedFilter) {
+                            ForEach(TodoFilter.allCases) { f in
+                                Label(f.rawValue, systemImage: f.symbolName).tag(f)
+                            }
+                        }
+
+                        Picker("分类过滤", selection: $selectedCategoryFilter) {
+                            Text("全部分类").tag(String?.none)
+                            ForEach(store.categories, id: \.self) { cat in
+                                Text(cat).tag(String?.some(cat))
+                            }
+                        }
+
+                        Picker("排序方式", selection: $sortMode) {
+                            ForEach(TodoSortMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+
+                        Divider()
+
+                        Button {
+                            Task {
+                                let count = await store.importIncompleteAppleReminders()
+                                notifyBanner(count > 0 ? "已从系统提醒事项导入 \(count) 项" : "暂无可新导入的未完成提醒事项")
+                            }
+                        } label: {
+                            Label("从系统“提醒事项”导入", systemImage: "tray.and.arrow.down")
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                    }
+
                     Button {
                         showingNewTaskSheet = true
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
+                        Image(systemName: "plus")
                     }
                 }
             }
             .overlay(alignment: .top) {
-                if let msg = toastMessage {
+                if let msg = bannerNotice {
                     Text(msg)
                         .font(.footnote.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.top, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 6)
                         .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .onChange(of: store.spotlightHighlightedTaskId) { _, newId in
+                if let id = newId, let found = store.tasks.first(where: { $0.id == id }) {
+                    editingTask = found
+                    store.spotlightHighlightedTaskId = nil
                 }
             }
             .sheet(isPresented: $showingNewTaskSheet) {
@@ -184,41 +271,12 @@ struct TodoListView: View {
         }
     }
 
-    private var headerSummaryStrip: some View {
-        let pendingCount = store.tasks.filter { !$0.isCompleted }.count
-        let totalEst = store.tasks.filter { !$0.isCompleted }.reduce(0) { $0 + $1.estimatedPomodoros }
-        return HStack(spacing: 12) {
-            SummaryPill(title: "待办事项", value: "\(pendingCount) 项")
-            SummaryPill(title: "预估负载", value: "\(totalEst) 番茄")
-            SummaryPill(title: "今日已专注", value: FlowTheme.formatDurationMinutes(todayFocusMinutes))
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-    }
-
-    private var quickAddBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "plus")
-                .foregroundStyle(.secondary)
-            TextField("快速添加待办（回车创建，默认 2 番茄）…", text: $quickTitle)
-                .submitLabel(.done)
-                .onSubmit(submitQuickTask)
-            if !quickTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button("添加", action: submitQuickTask)
-                    .font(.subheadline.weight(.semibold))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
-    }
-
     private func submitQuickTask() {
         let trimmed = quickTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let task = TaskItem(
             title: trimmed,
-            category: store.categories.first ?? "核心专注",
+            category: selectedCategoryFilter ?? store.categories.first ?? "核心专注",
             priority: selectedFilter == .high ? .high : .medium,
             estimatedPomodoros: 2,
             dueDate: Date()
@@ -227,37 +285,17 @@ struct TodoListView: View {
         quickTitle = ""
     }
 
-    private func showToast(_ text: String) {
-        withAnimation { toastMessage = text }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+    private func notifyBanner(_ text: String) {
+        withAnimation { bannerNotice = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
             withAnimation {
-                if toastMessage == text { toastMessage = nil }
+                if bannerNotice == text { bannerNotice = nil }
             }
         }
     }
 }
 
-private struct SummaryPill: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.subheadline.monospacedDigit().weight(.semibold))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
-    }
-}
-
-private struct TaskRowCard: View {
+private struct NativeTaskRow: View {
     let task: TaskItem
     let completedPomodoros: Int
     let isScheduledToday: Bool
@@ -266,76 +304,102 @@ private struct TaskRowCard: View {
     let onStartFocus: () -> Void
     let onScheduleToday: () -> Void
     let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @State private var showSubtasks: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
                 Button(action: onToggle) {
                     Image(systemName: task.isCompleted ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(task.isCompleted ? FlowTheme.emerald : FlowTheme.priorityColor(task.priority))
+                        .foregroundStyle(task.isCompleted ? .secondary : FlowTheme.priorityColor(task.priority))
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(task.title)
-                        .font(.body.weight(.medium))
-                        .strikethrough(task.isCompleted)
-                        .foregroundStyle(task.isCompleted ? .secondary : .primary)
-                        .onTapGesture(perform: onEdit)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        if task.priority == .high && !task.isCompleted {
+                            Text("!")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(FlowTheme.coral)
+                        }
+                        Text(task.title)
+                            .font(.body)
+                            .strikethrough(task.isCompleted)
+                            .foregroundStyle(task.isCompleted ? .secondary : .primary)
+                    }
 
                     HStack(spacing: 8) {
                         Text(task.category)
                             .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(FlowTheme.categoryColor(task.category).opacity(0.14), in: Capsule())
-                            .foregroundStyle(FlowTheme.categoryColor(task.category))
+                            .foregroundStyle(.secondary)
+
+                        Text("·")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
 
                         Text("\(completedPomodoros)/\(task.estimatedPomodoros) 番茄")
-                            .font(.caption.monospacedDigit())
+                            .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
 
                         if isScheduledToday {
-                            Label("今日已排期", systemImage: "calendar")
+                            Label("已排期", systemImage: "calendar")
                                 .font(.caption2)
-                                .foregroundStyle(FlowTheme.accent)
-                        } else if !task.isCompleted {
-                            Button(action: onScheduleToday) {
-                                Label("排入日历", systemImage: "calendar.badge.plus")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if task.externalReminderIdentifier != nil {
+                            Image(systemName: "apple.logo")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
                         }
                     }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onEdit)
 
                 Spacer(minLength: 4)
 
+                if !task.subtasks.isEmpty {
+                    let doneCount = task.subtasks.filter { $0.isCompleted }.count
+                    Button {
+                        withAnimation(.snappy) { showSubtasks.toggle() }
+                    } label: {
+                        Text("\(doneCount)/\(task.subtasks.count)")
+                            .font(.caption2.monospacedDigit().weight(.medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 if !task.isCompleted {
                     Button(action: onStartFocus) {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(FlowTheme.accent)
+                        Image(systemName: "play.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(FlowTheme.invertedForeground)
+                            .frame(width: 28, height: 28)
+                            .background(Color.primary, in: Circle())
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            if !task.subtasks.isEmpty && !task.isCompleted {
-                VStack(alignment: .leading, spacing: 5) {
+            if showSubtasks && !task.subtasks.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(task.subtasks) { sub in
                         Button {
                             onToggleSubtask(sub.id)
                         } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: sub.isCompleted ? "checkmark.square.fill" : "square")
+                            HStack(spacing: 8) {
+                                Image(systemName: sub.isCompleted ? "checkmark.circle.fill" : "circle")
                                     .font(.caption)
-                                    .foregroundStyle(sub.isCompleted ? FlowTheme.emerald : .secondary)
+                                    .foregroundStyle(sub.isCompleted ? .secondary : .primary)
                                 Text(sub.title)
-                                    .font(.caption)
+                                    .font(.footnote)
                                     .strikethrough(sub.isCompleted)
                                     .foregroundStyle(sub.isCompleted ? .secondary : .primary)
                                 Spacer()
@@ -345,10 +409,45 @@ private struct TaskRowCard: View {
                     }
                 }
                 .padding(.leading, 34)
+                .padding(.top, 2)
             }
         }
-        .padding(13)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+        .padding(.vertical, 2)
+        .contextMenu {
+            if !task.isCompleted {
+                Button(action: onStartFocus) {
+                    Label("立即开始番茄专注", systemImage: "timer")
+                }
+                Button(action: onScheduleToday) {
+                    Label("排入今日日历空闲段", systemImage: "calendar.badge.plus")
+                }
+            }
+            Button(action: onEdit) {
+                Label("编辑任务详情", systemImage: "slider.horizontal.3")
+            }
+            Button(action: onToggle) {
+                Label(task.isCompleted ? "设为未完成" : "标记已完成", systemImage: "checkmark.circle")
+            }
+            Divider()
+            Button(role: .destructive, action: onDelete) {
+                Label("删除待办", systemImage: "trash")
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive, action: onDelete) {
+                Label("删除", systemImage: "trash")
+            }
+            Button(action: onEdit) {
+                Label("详情", systemImage: "info.circle")
+            }
+            .tint(.gray)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button(action: onScheduleToday) {
+                Label("排期", systemImage: "calendar.badge.plus")
+            }
+            .tint(.primary)
+        }
     }
 }
 
@@ -373,23 +472,23 @@ struct TaskEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("基本信息") {
-                    TextField("任务标题", text: $title)
-                    TextField("备注或要点（可选）", text: $notes, axis: .vertical)
-                        .lineLimit(2...4)
+                Section("事项内容") {
+                    TextField("标题", text: $title)
+                    TextField("备注", text: $notes, axis: .vertical)
+                        .lineLimit(2...5)
                 }
 
-                Section("分类与优先级") {
-                    Picker("科目/分类", selection: $category) {
+                Section("属性与分类") {
+                    Picker("分类", selection: $category) {
                         ForEach(store.categories, id: \.self) { cat in
                             Text(cat).tag(cat)
                         }
                     }
 
                     HStack {
-                        TextField("或新增自定义分类", text: $customCategory)
+                        TextField("新建自定义分类…", text: $customCategory)
                         if !customCategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button("使用") {
+                            Button("添加") {
                                 let trimmed = customCategory.trimmingCharacters(in: .whitespacesAndNewlines)
                                 category = trimmed
                                 if !store.categories.contains(trimmed) {
@@ -408,32 +507,30 @@ struct TaskEditorSheet: View {
                     .pickerStyle(.segmented)
                 }
 
-                Section("时间与番茄估时") {
-                    Stepper("预估番茄数：\(estimatedPomodoros) 个（约 \(estimatedPomodoros * store.preferences.focusMinutes) 分钟）",
+                Section("时间与番茄预估") {
+                    Stepper("预估 \(estimatedPomodoros) 番茄（\(estimatedPomodoros * store.preferences.focusMinutes) 分钟）",
                             value: $estimatedPomodoros,
                             in: 1...16)
 
-                    Toggle("设置截止日期", isOn: $hasDueDate)
+                    Toggle("截止日期", isOn: $hasDueDate)
                     if hasDueDate {
                         DatePicker("日期", selection: $dueDate, displayedComponents: .date)
                     }
 
                     if existingTask == nil {
-                        Toggle("创建后自动排入今日日历时间块", isOn: $scheduleIntoTodayCalendar)
+                        Toggle("保存后自动排入今日日历", isOn: $scheduleIntoTodayCalendar)
                     }
                 }
 
-                Section("子任务拆解") {
+                Section("子步骤") {
                     ForEach(subtasks) { sub in
                         HStack {
-                            Image(systemName: sub.isCompleted ? "checkmark.square.fill" : "square")
+                            Image(systemName: sub.isCompleted ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(.secondary)
                             Text(sub.title)
                         }
                     }
-                    .onDelete { indices in
-                        subtasks.remove(atOffsets: indices)
-                    }
+                    .onDelete { subtasks.remove(atOffsets: $0) }
 
                     HStack {
                         TextField("添加子步骤…", text: $newSubtaskTitle)
@@ -447,17 +544,18 @@ struct TaskEditorSheet: View {
                     }
                 }
             }
-            .navigationTitle(existingTask == nil ? "新建待办" : "编辑待办")
+            .navigationTitle(existingTask == nil ? "新建事项" : "事项详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("完成") {
                         saveTask()
                         dismiss()
                     }
+                    .fontWeight(.semibold)
                     .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
