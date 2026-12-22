@@ -1,0 +1,84 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build Unsigned Flow.ipa
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Core Models & Analytics Unit Tests
+        run: |
+          swiftc Flow/Core/Models.swift Flow/Core/AnalyticsEngine.swift scripts/verify_core.swift -o /tmp/verify_core
+          /tmp/verify_core
+
+      - name: Generate Xcode Project via XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+      - name: Build iOS Release App (Unsigned arm64)
+        run: |
+          xcodebuild build \
+            -project Flow.xcodeproj \
+            -scheme Flow \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Ad-hoc Sign & Package Flow.ipa
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/Flow.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: Flow.app not found at $APP_PATH"
+            exit 1
+          fi
+          codesign --force --deep --sign - --timestamp=none "$APP_PATH"
+          rm -rf Payload Flow.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/Flow.app
+          zip -qry Flow.ipa Payload
+          ls -lh Flow.ipa
+
+      - name: Upload Flow.ipa Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flow-iOS-IPA
+          path: Flow.ipa
+          if-no-files-found: error
+
+      - name: Publish Flow.ipa to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [[ "$TAG_NAME" != v* ]]; then
+            TAG_NAME="v0.1.0"
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" Flow.ipa --clobber
+          else
+            gh release create "$TAG_NAME" Flow.ipa \
+              --title "Flow ${TAG_NAME} — First iOS IPA" \
+              --notes "Flow 首个 iOS 原生安装包（集合待办清单、日历时间块排期、防休眠漂移番茄钟与专注热力图可视化）。下载下方的 Flow.ipa 后，可通过 AltStore、SideStore、Sideloadly 或自签工具直接安装到 iPhone / iPad。"
+          fi
