@@ -65,15 +65,20 @@ struct AnalyticsView: View {
             allSessions: store.sessions,
             range: selectedRange,
             minimumValidMinutes: store.preferences.minimumValidMinutes,
-            focusMinutesPerPomodoro: store.preferences.focusMinutes
+            focusMinutesPerPomodoro: store.preferences.focusMinutes,
+            dailyGoalMinutes: store.preferences.dailyGoalMinutes,
+            streakFreezeEnabled: store.preferences.streakFreezeEnabled
         )
     }
 
     private var kpiGridSection: some View {
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        let streakValue: String = store.preferences.streakFreezeEnabled
+            ? "\(snapshot.currentStreakDays) 天 · 护盾 \(snapshot.availableFreezeShields)"
+            : "\(snapshot.currentStreakDays) 天 (最高 \(snapshot.bestStreakDays))"
         return LazyVGrid(columns: columns, spacing: 12) {
             KPICard(title: "累计专注时长", value: FlowTheme.formatDurationMinutes(snapshot.totalMinutesInRange))
-            KPICard(title: "连续专注 Streak", value: "\(snapshot.currentStreakDays) 天 (最高 \(snapshot.bestStreakDays))")
+            KPICard(title: "连续专注 Streak", value: streakValue)
             KPICard(title: "有效会话 / 完成率", value: "\(snapshot.sessionCountInRange) 次 · \(snapshot.completionRateText)")
             KPICard(title: "黄金心流 · 均分", value: "\(snapshot.peakWindowLabel) · \(snapshot.averageRatingText)")
         }
@@ -562,7 +567,7 @@ private struct FocusReportPosterCard: View {
                 }
             }
 
-            Text("Flow v0.4 · Apple Native SwiftUI Monochrome Flat Edition")
+            Text("Flow v0.5 · Apple Native SwiftUI Monochrome Flat Edition")
                 .font(.caption2)
                 .foregroundStyle(Color.white.opacity(0.45))
                 .padding(.top, 4)

@@ -17,21 +17,27 @@ struct PomodoroView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: 18) {
                     TipView(liveActivityTip)
                         .padding(.horizontal, 20)
 
                     if store.activeTimer.phase == .idle {
-                        Picker("专注模式", selection: Binding(
-                            get: { store.activeTimer.mode },
-                            set: { store.setTimerMode($0) }
-                        )) {
-                            ForEach(FocusMode.allCases) { mode in
-                                Text(mode.label).tag(mode)
+                        VStack(spacing: 10) {
+                            Picker("专注模式", selection: Binding(
+                                get: { store.activeTimer.mode },
+                                set: { store.setTimerMode($0) }
+                            )) {
+                                ForEach(FocusMode.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .padding(.horizontal, 24)
+
+                            if store.activeTimer.mode == .pomodoro {
+                                flatFocusScenePresetRow
                             }
                         }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 24)
                     }
 
                     taskBindingCapsuleButton
@@ -83,8 +89,60 @@ struct PomodoroView: View {
         }
     }
 
+    private var flatFocusScenePresetRow: some View {
+        let matched = store.preferences.matchedScenePreset
+        return HStack(spacing: 8) {
+            ForEach(FocusScenePreset.allCases) { preset in
+                let isSelected = (matched == preset)
+                Button {
+                    store.applyFocusScenePreset(preset)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: preset.symbolName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(preset.title)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? FlowTheme.invertedForeground : .primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        isSelected ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay {
+                        if !isSelected {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 24)
+    }
+
     private var focusPresetAndSoundMenu: some View {
         Menu {
+            Section("专注场景方案一键速切") {
+                ForEach(FocusScenePreset.allCases) { preset in
+                    Button {
+                        store.applyFocusScenePreset(preset)
+                    } label: {
+                        HStack {
+                            Label(preset.title, systemImage: preset.symbolName)
+                            if store.preferences.matchedScenePreset == preset {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .disabled(store.activeTimer.phase != .idle)
+                }
+            }
+
             Section("白噪音音色（AVAudioEngine 原生合成）") {
                 Picker("环境音", selection: Binding(
                     get: { store.preferences.ambientPreset },
@@ -97,8 +155,8 @@ struct PomodoroView: View {
                 }
             }
 
-            Section("快速切换单轮时长") {
-                ForEach([15, 25, 35, 45, 60], id: \.self) { mins in
+            Section("自定义单轮时长") {
+                ForEach([15, 25, 35, 45, 60, 90], id: \.self) { mins in
                     Button {
                         var prefs = store.preferences
                         prefs.focusMinutes = mins

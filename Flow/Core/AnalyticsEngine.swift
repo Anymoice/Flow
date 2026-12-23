@@ -59,6 +59,7 @@ public struct AnalyticsDashboardSnapshot: Equatable, Sendable {
     public let peakStartHour: Int?
     public let currentStreakDays: Int
     public let bestStreakDays: Int
+    public let availableFreezeShields: Int
     public let averageRatingText: String
     public let weeklyComparison: [WeeklyComparisonPoint]
     public let currentWeekTotalMinutes: Int
@@ -76,6 +77,7 @@ public struct AnalyticsDashboardSnapshot: Equatable, Sendable {
         peakStartHour: nil,
         currentStreakDays: 0,
         bestStreakDays: 0,
+        availableFreezeShields: 0,
         averageRatingText: "—",
         weeklyComparison: [],
         currentWeekTotalMinutes: 0,
@@ -374,6 +376,8 @@ public enum AnalyticsEngine {
         range: AnalyticsRange,
         minimumValidMinutes: Int,
         focusMinutesPerPomodoro: Int,
+        dailyGoalMinutes: Int = 150,
+        streakFreezeEnabled: Bool = false,
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> AnalyticsDashboardSnapshot {
@@ -395,7 +399,13 @@ public enum AnalyticsEngine {
         let buckets = hourlyDistribution(sessions: rangedValid, calendar: calendar)
         let peakHour = peakFocusStartHour(from: buckets)
         let peakLabel = peakFocusWindowLabel(from: buckets)
-        let streaks = focusStreaks(from: daySeconds, referenceDate: referenceDate, calendar: calendar)
+        let streakSnap = AchievementBadgeService.evaluateStreakWithFreeze(
+            daySeconds: daySeconds,
+            dailyGoalMinutes: dailyGoalMinutes,
+            freezeEnabled: streakFreezeEnabled,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
         let wow = weekOverWeekComparison(from: daySeconds, referenceDate: referenceDate, calendar: calendar)
         let curWeekMins = wow.reduce(0) { $0 + $1.currentWeekMinutes }
         let prevWeekMins = wow.reduce(0) { $0 + $1.previousWeekMinutes }
@@ -429,8 +439,9 @@ public enum AnalyticsEngine {
             completionRateText: completionText,
             peakWindowLabel: peakLabel,
             peakStartHour: peakHour,
-            currentStreakDays: streaks.current,
-            bestStreakDays: streaks.best,
+            currentStreakDays: streakSnap.currentStreakDays,
+            bestStreakDays: streakSnap.bestStreakDays,
+            availableFreezeShields: streakSnap.availableShields,
             averageRatingText: avgRatingText,
             weeklyComparison: wow,
             currentWeekTotalMinutes: curWeekMins,

@@ -78,9 +78,14 @@ public final class FlowStore {
     public private(set) var dataRevision: Int = 0
     /// O(1) precomputed summary values so list views never scan sessions during typing or scrolling
     public private(set) var cachedTodayFocusMinutes: Int = 0
+    public private(set) var cachedTotalFocusMinutes: Int = 0
     public private(set) var cachedPeakStartHour: Int?
+    public private(set) var badgeStatuses: [BadgeProgressStatus] = []
+    public private(set) var streakFreezeStatus: StreakFreezeSnapshot = .empty
+    public private(set) var currentFocusRankTitle: String = "Lv.1 初心起航"
     private var cachedPomodorosByTask: [UUID: Int] = [:]
 
+    public var newlyUnlockedBadgeBanner: AchievementBadgeID?
     public var pendingReflectionSessionId: UUID?
     public var spotlightHighlightedTaskId: UUID?
     public var isDeskClockPresented: Bool = false
@@ -88,6 +93,7 @@ public final class FlowStore {
     @ObservationIgnored public let swiftDataRepo: SwiftDataRepository?
     @ObservationIgnored private var phaseDeadlineTask: Task<Void, Never>?
     @ObservationIgnored private var debouncedSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var badgeBannerDismissTask: Task<Void, Never>?
     @ObservationIgnored private var hasPendingUnsavedChanges: Bool = false
     @ObservationIgnored private var intentObserver: NSObjectProtocol?
 
@@ -95,6 +101,7 @@ public final class FlowStore {
     private let v2MetaStorageFileName = "flow_state_v2_meta.json"
     private let v3MetaStorageFileName = "flow_state_v3_meta.json"
     private let v4MetaStorageFileName = "flow_state_v4_meta.json"
+    private let v5MetaStorageFileName = "flow_state_v5_meta.json"
     private let appearanceStorageKey = "com.anymoice.flow.appearanceMode"
     private let notificationIdentifier = "com.anymoice.flow.timer.phaseEnd"
 
@@ -106,7 +113,7 @@ public final class FlowStore {
         }
 
         loadFromSwiftDataOrMigrate()
-        rebuildFastLookupCaches()
+        rebuildFastLookupCaches(notifyNewUnlocks: false)
         configureSystemIntegrations()
         reconcileTimerWithWallClock(at: Date())
         scheduleExactPhaseDeadlineWakeup()
@@ -124,6 +131,10 @@ public final class FlowStore {
 
     public var isUsingSwiftData: Bool {
         swiftDataRepo != nil
+    }
+
+    public var unlockedBadgesCount: Int {
+        badgeStatuses.filter { $0.isUnlocked }.count
     }
 
     public var primaryPinnedMilestone: CountdownMilestone? {
@@ -157,11 +168,16 @@ public final class FlowStore {
         documentsDirectory.appendingPathComponent(v4MetaStorageFileName)
     }
 
-    // MARK: - Fast O(1) Derived Caches
+    private var v5MetaStorageURL: URL {
+        documentsDirectory.appendingPathComponent(v5MetaStorageFileName)
+    }
 
-    private func rebuildFastLookupCaches() {
+    // MARK: - Fast O(1) Derived Caches & Achievement Badge Evaluation
+
+    private func rebuildFastLookupCaches(notifyNewUnlocks: Bool = true) {
         let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: Date())
+        let now = Date()
+        let todayStart = cal.startOfDay(for: now)
         let valid = AnalyticsEngine.validSessions(from: sessions, minimumValidMinutes: preferences.minimumValidMinutes)
 
         var secondsByTask: [UUID: Int] = [:]
@@ -191,7 +207,52 @@ public final class FlowStore {
 
         let buckets = AnalyticsEngine.hourlyDistribution(sessions: valid, calendar: cal)
         cachedPeakStartHour = AnalyticsEngine.peakFocusStartHour(from: buckets)
+
+        let daySeconds = AnalyticsEngine.dailySecondsMap(sessions: valid, calendar: cal)
+        let eval = AchievementBadgeService.evaluateAll(
+            tasks: tasks,
+            validSessions: valid,
+            daySeconds: daySeconds,
+            dailyGoalMinutes: preferences.dailyGoalMinutes,
+            streakFreezeEnabled: preferences.streakFreezeEnabled,
+            existingUnlockTimestamps: profile.unlockedBadgeTimestamps,
+            referenceDate: now,
+            calendar: cal
+        )
+
+        badgeStatuses = eval.statuses
+        streakFreezeStatus = eval.streakSnapshot
+        currentFocusRankTitle = eval.focusRankTitle
+        cachedTotalFocusMinutes = eval.totalValidMinutes
+
+        if eval.updatedUnlockTimestamps != profile.unlockedBadgeTimestamps {
+            profile.unlockedBadgeTimestamps = eval.updatedUnlockTimestamps
+            if profile.equippedBadgeId == nil, let latestUnlocked = eval.newlyUnlockedIds.last {
+                profile.equippedBadgeId = latestUnlocked.rawValue
+            }
+            if notifyNewUnlocks, let newest = eval.newlyUnlockedIds.last {
+                presentUnlockedBadgeBanner(newest)
+            }
+        }
+
         dataRevision &+= 1
+    }
+
+    private func presentUnlockedBadgeBanner(_ badge: AchievementBadgeID) {
+        badgeBannerDismissTask?.cancel()
+        withAnimation(.snappy(duration: 0.25)) {
+            newlyUnlockedBadgeBanner = badge
+        }
+        triggerSuccessHaptic()
+        badgeBannerDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_400_000_000)
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(.snappy(duration: 0.22)) {
+                if self.newlyUnlockedBadgeBanner == badge {
+                    self.newlyUnlockedBadgeBanner = nil
+                }
+            }
+        }
     }
 
     public func completedPomodorosCount(for taskId: UUID) -> Int {
@@ -237,7 +298,6 @@ public final class FlowStore {
     public func consumePendingShortcutAndWidgetActions() {
         let defaults = UserDefaults.standard
 
-        // 1. Shortcut quick task (parsed through Natural Language engine)
         if let quickRaw = defaults.string(forKey: FlowPendingIntentBridge.pendingQuickTaskKey),
            !quickRaw.isEmpty {
             defaults.removeObject(forKey: FlowPendingIntentBridge.pendingQuickTaskKey)
@@ -245,7 +305,6 @@ public final class FlowStore {
             selectedTab = .todo
         }
 
-        // 2. Shortcut focus minutes launch
         let focusMins = defaults.integer(forKey: FlowPendingIntentBridge.pendingFocusMinutesKey)
         if focusMins > 0 {
             defaults.removeObject(forKey: FlowPendingIntentBridge.pendingFocusMinutesKey)
@@ -256,7 +315,6 @@ public final class FlowStore {
             }
         }
 
-        // 3. Interactive Home Screen Widget task completions
         let completedFromWidget = FlowWidgetActionBridge.consumeCompletedTaskIds()
         if !completedFromWidget.isEmpty {
             for id in completedFromWidget {
@@ -266,7 +324,6 @@ public final class FlowStore {
             }
         }
 
-        // 4. Interactive Home Screen Widget & Control Center Widget focus toggle
         if FlowWidgetActionBridge.consumeFocusToggleRequest() {
             selectedTab = .timer
             switch activeTimer.phase {
@@ -295,7 +352,7 @@ public final class FlowStore {
         reconcileTimerWithWallClock(at: Date())
         scheduleExactPhaseDeadlineWakeup()
         consumePendingShortcutAndWidgetActions()
-        rebuildFastLookupCaches()
+        rebuildFastLookupCaches(notifyNewUnlocks: false)
         if preferences.overlaySystemCalendar {
             refreshSystemCalendarEvents(for: Date())
         }
@@ -325,14 +382,14 @@ public final class FlowStore {
         }
     }
 
-    // MARK: - Non-Blocking Debounced Persistence & SwiftData Migration (v4 -> v3 -> v2 -> v1)
+    // MARK: - Non-Blocking Debounced Persistence & SwiftData Migration (v5 -> v4 -> v3 -> v2 -> v1)
 
     private func loadFromSwiftDataOrMigrate() {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
         var loadedSnapshot: FlowDatabaseSnapshot?
-        for candidateURL in [v4MetaStorageURL, v3MetaStorageURL, v2MetaStorageURL, legacyStorageURL] {
+        for candidateURL in [v5MetaStorageURL, v4MetaStorageURL, v3MetaStorageURL, v2MetaStorageURL, legacyStorageURL] {
             if FileManager.default.fileExists(atPath: candidateURL.path),
                let data = try? Data(contentsOf: candidateURL),
                let snap = try? decoder.decode(FlowDatabaseSnapshot.self, from: data) {
@@ -382,7 +439,7 @@ public final class FlowStore {
     /// Coalesces disk, SwiftData, CoreSpotlight, and Widget reload work off the user's touch frame.
     public func schedulePersistence(rebuildCaches: Bool = true) {
         if rebuildCaches {
-            rebuildFastLookupCaches()
+            rebuildFastLookupCaches(notifyNewUnlocks: true)
         } else {
             dataRevision &+= 1
         }
@@ -410,7 +467,7 @@ public final class FlowStore {
         swiftDataRepo?.syncAll(tasks: tasks, blocks: timeBlocks, sessions: sessions)
 
         let metaSnapshot = FlowDatabaseSnapshot(
-            schemaVersion: 4,
+            schemaVersion: 5,
             profile: profile,
             tasks: swiftDataRepo == nil ? tasks : [],
             timeBlocks: swiftDataRepo == nil ? timeBlocks : [],
@@ -424,7 +481,7 @@ public final class FlowStore {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(metaSnapshot) {
-            let targetURL = v4MetaStorageURL
+            let targetURL = v5MetaStorageURL
             Task.detached(priority: .utility) {
                 try? data.write(to: targetURL, options: [.atomic])
             }
@@ -479,7 +536,7 @@ public final class FlowStore {
 
     public func exportFullBackupData() -> Data {
         let full = FlowDatabaseSnapshot(
-            schemaVersion: 4,
+            schemaVersion: 5,
             profile: profile,
             tasks: tasks,
             timeBlocks: timeBlocks,
@@ -510,7 +567,7 @@ public final class FlowStore {
         self.scratchpadEntries = decoded.scratchpadEntries
         self.preferences = decoded.preferences
         self.categories = decoded.categories.isEmpty ? categories : decoded.categories
-        rebuildFastLookupCaches()
+        rebuildFastLookupCaches(notifyNewUnlocks: false)
         flushPersistenceImmediately()
         triggerSuccessHaptic()
     }
@@ -602,13 +659,16 @@ public final class FlowStore {
         sessions = []
         milestones = []
         scratchpadEntries = []
+        profile.unlockedBadgeTimestamps = [:]
+        profile.equippedBadgeId = nil
         activeTimer = ActiveTimerSnapshot(
             phase: .idle,
             mode: .pomodoro,
             plannedDurationSeconds: preferences.focusMinutes * 60
         )
         pendingReflectionSessionId = nil
-        rebuildFastLookupCaches()
+        newlyUnlockedBadgeBanner = nil
+        rebuildFastLookupCaches(notifyNewUnlocks: false)
         flushPersistenceImmediately()
     }
 
@@ -617,8 +677,10 @@ public final class FlowStore {
         cancelScheduledTimerNotification()
         AmbientAudioService.shared.stop()
         LiveActivityManager.shared.endAllActivities()
+        profile.unlockedBadgeTimestamps = [:]
+        profile.equippedBadgeId = nil
         seedInitialDemoData()
-        rebuildFastLookupCaches()
+        rebuildFastLookupCaches(notifyNewUnlocks: false)
         flushPersistenceImmediately()
     }
 
@@ -791,10 +853,82 @@ public final class FlowStore {
         )
     }
 
-    // MARK: - Task, Natural Language Capture, Statutory-Aware Recurrence & Quadrant Operations
+    // MARK: - Profile, Badges, Focus Scene Presets & Custom Category Manager
 
     public func updateProfile(_ updated: UserProfile) {
         self.profile = updated
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func equipBadge(_ badge: AchievementBadgeID?) {
+        if let b = badge {
+            guard profile.unlockedBadgeTimestamps[b.rawValue] != nil else { return }
+            profile.equippedBadgeId = b.rawValue
+        } else {
+            profile.equippedBadgeId = nil
+        }
+        triggerSelectionHaptic()
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func applyFocusScenePreset(_ preset: FocusScenePreset) {
+        var p = preferences
+        p.focusMinutes = preset.focusMinutes
+        p.shortBreakMinutes = preset.shortBreakMinutes
+        p.longBreakMinutes = preset.longBreakMinutes
+        p.cyclesBeforeLongBreak = preset.cyclesBeforeLongBreak
+        triggerSelectionHaptic()
+        updatePreferences(p)
+    }
+
+    public func addCategory(_ rawName: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !categories.contains(trimmed) else { return }
+        categories.append(trimmed)
+        triggerLightHaptic()
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func renameCategory(from oldName: String, to rawNewName: String) {
+        let trimmed = rawNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, oldName != trimmed else { return }
+
+        if let idx = categories.firstIndex(of: oldName) {
+            if categories.contains(trimmed) {
+                categories.remove(at: idx)
+            } else {
+                categories[idx] = trimmed
+            }
+        }
+        for i in tasks.indices where tasks[i].category == oldName {
+            tasks[i].category = trimmed
+        }
+        for i in timeBlocks.indices where timeBlocks[i].category == oldName {
+            timeBlocks[i].category = trimmed
+        }
+        for i in sessions.indices where sessions[i].categorySnapshot == oldName {
+            sessions[i].categorySnapshot = trimmed
+        }
+        triggerLightHaptic()
+        schedulePersistence(rebuildCaches: true)
+    }
+
+    public func moveCategories(from source: IndexSet, to destination: Int) {
+        categories.move(fromOffsets: source, toOffset: destination)
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func deleteCategory(_ target: String) {
+        guard categories.count > 1 else { return }
+        categories.removeAll { $0 == target }
+        let fallback = categories.first ?? "核心专注"
+        for i in tasks.indices where tasks[i].category == target {
+            tasks[i].category = fallback
+        }
+        for i in timeBlocks.indices where timeBlocks[i].category == target {
+            timeBlocks[i].category = fallback
+        }
+        triggerLightHaptic()
         schedulePersistence(rebuildCaches: false)
     }
 
@@ -815,6 +949,8 @@ public final class FlowStore {
         triggerSelectionHaptic()
         schedulePersistence(rebuildCaches: false)
     }
+
+    // MARK: - Task, Natural Language Capture, Statutory-Aware Recurrence & Quadrant Operations
 
     @discardableResult
     public func addQuickParsedTask(
@@ -942,7 +1078,6 @@ public final class FlowStore {
             EventKitService.shared.markSystemReminderCompleted(identifier: remId, completed: nowCompleted)
         }
 
-        // Automatic recurrence rollover: honors Chinese statutory rest & makeup workdays when enabled!
         if nowCompleted && tasks[idx].recurrence != .none {
             let base = tasks[idx].dueDate ?? current
             if let nextDate = tasks[idx].recurrence.nextOccurrenceDate(
@@ -973,7 +1108,8 @@ public final class FlowStore {
         } else {
             triggerLightHaptic()
         }
-        schedulePersistence(rebuildCaches: false)
+        // Rebuild caches so `inboxZero` completion achievement badge evaluates immediately!
+        schedulePersistence(rebuildCaches: true)
     }
 
     public func toggleSubtask(taskId: UUID, subtaskId: UUID) {
@@ -992,7 +1128,7 @@ public final class FlowStore {
         if activeTimer.selectedTaskId == taskId {
             activeTimer.selectedTaskId = nil
         }
-        schedulePersistence(rebuildCaches: false)
+        schedulePersistence(rebuildCaches: true)
     }
 
     // MARK: - Milestones & In-Focus Scratchpad
@@ -1216,8 +1352,10 @@ public final class FlowStore {
     }
 
     public func updatePreferences(_ updated: TimerPreferences) {
-        let oldFocusMins = preferences.focusMinutes
-        let oldMinValid = preferences.minimumValidMinutes
+        let needsCacheRebuild = (preferences.focusMinutes != updated.focusMinutes)
+            || (preferences.minimumValidMinutes != updated.minimumValidMinutes)
+            || (preferences.dailyGoalMinutes != updated.dailyGoalMinutes)
+            || (preferences.streakFreezeEnabled != updated.streakFreezeEnabled)
         preferences = updated
         if activeTimer.phase == .idle {
             activeTimer.plannedDurationSeconds = updated.focusMinutes * 60
@@ -1225,7 +1363,6 @@ public final class FlowStore {
             syncAmbientAudio()
             syncLiveActivityState()
         }
-        let needsCacheRebuild = (oldFocusMins != updated.focusMinutes) || (oldMinValid != updated.minimumValidMinutes)
         schedulePersistence(rebuildCaches: needsCacheRebuild)
     }
 

@@ -38,7 +38,20 @@ struct ContentView: View {
                     .zIndex(20)
             }
         }
+        .overlay(alignment: .top) {
+            if let unlocked = store.newlyUnlockedBadgeBanner {
+                FlatBadgeUnlockToastBanner(badge: unlocked) {
+                    store.newlyUnlockedBadgeBanner = nil
+                    store.selectedTab = .profile
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(15)
+            }
+        }
         .animation(.snappy(duration: 0.25), value: store.activeTimer.phase)
+        .animation(.snappy(duration: 0.25), value: store.newlyUnlockedBadgeBanner)
         .animation(.easeInOut(duration: 0.2), value: biometricLock.isLocked)
         .sheet(
             isPresented: Binding(
@@ -141,6 +154,47 @@ struct ContentView: View {
         case .profile:
             ProfileSettingsView()
         }
+    }
+}
+
+/// Pure flat monochrome Achievement Unlock Toast Banner
+private struct FlatBadgeUnlockToastBanner: View {
+    let badge: AchievementBadgeID
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.primary)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: badge.symbolName)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(FlowTheme.invertedForeground)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("解锁心流徽章 · \(badge.title)")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text(badge.requirementDescription)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("查看")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .flowFlatCard(cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
     }
 }
 

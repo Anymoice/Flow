@@ -69,11 +69,11 @@ public final class UpdateCheckerService {
     private init() {}
 
     public var currentAppVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.5.0"
     }
 
     public var currentBuildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "4"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "5"
     }
 
     public func checkLatestRelease() async {

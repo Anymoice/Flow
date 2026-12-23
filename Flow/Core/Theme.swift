@@ -93,7 +93,34 @@ public enum FlowTheme {
     }
 }
 
-// MARK: - v0.4 Pure Flat Content Design System (Matching To-Do & Me Pages)
+// MARK: - Unified Pure Flat Settings Row Icon Container (v0.5+)
+
+/// Uniform 28x28pt continuous rounded-square flat icon container used across 100% of Settings rows.
+public struct FlowSettingsRowIcon: View {
+    public let symbolName: String
+    public var tint: Color
+    public var isDestructive: Bool
+
+    public init(_ symbolName: String, tint: Color = .primary, isDestructive: Bool = false) {
+        self.symbolName = symbolName
+        self.tint = tint
+        self.isDestructive = isDestructive
+    }
+
+    public var body: some View {
+        let resolvedColor = isDestructive ? FlowTheme.coral : tint
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(resolvedColor.opacity(isDestructive ? 0.13 : 0.08))
+                .frame(width: 28, height: 28)
+            Image(systemName: symbolName)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(resolvedColor)
+        }
+    }
+}
+
+// MARK: - Pure Flat Content Design System (Matching To-Do & Me Pages)
 // Note: Native Apple Liquid Glass is strictly reserved for the top NavigationStack toolbar action buttons
 // and the bottom TabView / tabViewBottomAccessory. All in-page content uses crisp, zero-blur flat surfaces.
 

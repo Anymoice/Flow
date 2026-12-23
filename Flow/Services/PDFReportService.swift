@@ -20,7 +20,7 @@ public enum PDFReportService {
         format.documentInfo = [
             kCGPDFContextTitle as String: "Flow 专注统计复盘报告 - \(rangeTitle)",
             kCGPDFContextAuthor as String: profile.displayName,
-            kCGPDFContextCreator as String: "Flow iOS v0.4 Native"
+            kCGPDFContextCreator as String: "Flow iOS v0.5 Native"
         ]
 
         let renderer = UIGraphicsPDFRenderer(bounds: pageRect, format: format)
@@ -54,7 +54,8 @@ public enum PDFReportService {
             let dateFormatter = DateFormatter()
             dateFormatter.locale = Locale(identifier: "zh_CN")
             dateFormatter.dateFormat = "yyyy年M月d日 HH:mm"
-            let metaText = "通行证 ID：\(profile.flowID)   ·   生成时间：\(dateFormatter.string(from: Date()))"
+            let badgeCount = profile.unlockedBadgeTimestamps.count
+            let metaText = "通行证 ID：\(profile.flowID)   ·   已点亮徽章：\(badgeCount)/12   ·   生成时间：\(dateFormatter.string(from: Date()))"
             let metaAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
                 .foregroundColor: inkSecondary
@@ -205,7 +206,7 @@ public enum PDFReportService {
 
             // Footer
             let footerY = pageRect.height - margin + 8
-            let footerText = "Generated offline by Flow v0.4 · Apple Native SwiftUI Monochrome Flat & Liquid Glass Navigation"
+            let footerText = "Generated offline by Flow v0.5 · Apple Native SwiftUI Monochrome Flat & Achievement Edition"
             NSString(string: footerText).draw(at: CGPoint(x: margin, y: footerY), withAttributes: metaAttrs)
         }
 

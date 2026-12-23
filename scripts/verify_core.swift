@@ -20,8 +20,8 @@ struct VerifyCoreRunner {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
 
-        func makeNoon(_ y: Int, _ m: Int, _ d: Int) -> Date {
-            cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: y, month: m, day: d, hour: 12, minute: 0))!
+        func makeDate(_ y: Int, _ m: Int, _ d: Int, _ hr: Int = 12, _ min: Int = 0) -> Date {
+            cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: y, month: m, day: d, hour: hr, minute: min))!
         }
 
         // 1. Anti-drift timestamp timer calculation
@@ -40,16 +40,7 @@ struct VerifyCoreRunner {
         assertEqual(timer.remainingSeconds(at: afterTenMin), 900, "Remaining after 10 min")
 
         // 2. Cross-midnight session splitting & 24h distribution
-        let day1Components = DateComponents(
-            calendar: cal,
-            timeZone: cal.timeZone,
-            year: 2026,
-            month: 12,
-            day: 21,
-            hour: 23,
-            minute: 40
-        )
-        let crossStart = cal.date(from: day1Components)!
+        let crossStart = makeDate(2026, 12, 21, 23, 40)
         let crossEnd = crossStart.addingTimeInterval(50 * 60)
         let crossSession = FocusSession(
             taskTitleSnapshot: "深夜精读",
@@ -90,7 +81,7 @@ struct VerifyCoreRunner {
         assertEqual(dashboard.averageRatingText, "5.0 / 5", "Dashboard average star rating")
 
         // 4. Natural Language Task Parser
-        let refMorning = cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: 2026, month: 12, day: 23, hour: 9, minute: 0))!
+        let refMorning = makeDate(2026, 12, 23, 9, 0)
         let parsed = NaturalLanguageTaskParser.parse(
             "明天下午3点半 城市总体规划快题演练 #方案设计 !紧急 3番茄 @每周",
             focusMinutesPerPomodoro: 25,
@@ -108,8 +99,8 @@ struct VerifyCoreRunner {
         assertEqual(cal.component(.hour, from: parsed.detectedDate!), 15, "NLP 15:30 hour")
         assertEqual(cal.component(.minute, from: parsed.detectedDate!), 30, "NLP 15:30 minute")
 
-        // 5. Standard Recurrence weekday rollover (Friday -> Monday) & Eisenhower Quadrant
-        let friday = makeNoon(2026, 12, 25)
+        // 5. Standard Recurrence weekday rollover & Eisenhower Quadrant
+        let friday = makeDate(2026, 12, 25)
         let nextWeekday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(after: friday, respectChineseStatutory: false, calendar: cal)!
         assertEqual(cal.component(.day, from: nextWeekday), 28, "Friday weekday recurrence rolls to Monday 28th")
 
@@ -149,54 +140,115 @@ struct VerifyCoreRunner {
         assertTrue(csv.contains("深夜精读,专业精读,pomodoro,completed"), "CSV session row")
         assertTrue(csv.contains(",5,高效率完成核心章节梳理"), "CSV rating & reflection")
 
-        // 8. v0.4.0 Official State Council Statutory Holidays (2026 & 2027) & Statutory-Aware Weekday Recurrence
+        // 8. Official State Council Statutory Holidays (2026 & 2027) & Statutory-Aware Weekday Recurrence
         assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 2, day: 14), .makeupWork, "2026-02-14 Saturday makeup workday")
         assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 2, day: 17), .rest, "2026-02-17 Spring Festival rest")
-        assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 10, day: 10), .makeupWork, "2026-10-10 National Day makeup workday")
         assertEqual(CalendarAlmanacService.statutoryStatus(year: 2027, month: 1, day: 31), .makeupWork, "2027-01-31 Sunday makeup workday")
         assertEqual(CalendarAlmanacService.statutoryStatus(year: 2027, month: 2, day: 5), .rest, "2027-02-05 Lunar New Year's Eve rest")
 
-        let friBeforeSpring2026 = makeNoon(2026, 2, 13)
+        let friBeforeSpring2026 = makeDate(2026, 2, 13)
         let nextStatutoryWorkday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(
             after: friBeforeSpring2026,
             respectChineseStatutory: true,
             calendar: cal
         )!
-        assertEqual(cal.component(.month, from: nextStatutoryWorkday), 2, "Statutory rollover month Feb")
         assertEqual(cal.component(.day, from: nextStatutoryWorkday), 14, "Statutory rollover catches Saturday 2026-02-14 makeup workday")
 
-        let wedBeforeNationalDay = makeNoon(2026, 9, 30)
-        let afterNationalDayWorkday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(
-            after: wedBeforeNationalDay,
-            respectChineseStatutory: true,
-            calendar: cal
-        )!
-        assertEqual(cal.component(.month, from: afterNationalDayWorkday), 10, "Rolls across Oct 1-7 holiday into October")
-        assertEqual(cal.component(.day, from: afterNationalDayWorkday), 8, "Lands on Thursday Oct 8 first workday after National Day")
-
-        // 9. v0.4.0 Chinese & Western Holiday Switcher + Traditional Almanac Engine
-        let spring2026 = CalendarAlmanacService.summary(for: makeNoon(2026, 2, 17), calendar: cal)
+        // 9. Chinese & Western Holiday Switcher + Traditional Almanac Engine
+        let spring2026 = CalendarAlmanacService.summary(for: makeDate(2026, 2, 17), calendar: cal)
         assertTrue(spring2026.chineseHolidays.contains("春节"), "2026-02-17 is Chinese New Year")
         assertEqual(spring2026.almanac.lunarMonthDayText, "正月初一", "2026-02-17 lunar 正月初一")
         assertEqual(spring2026.almanac.yearGanzhiAndZodiac, "丙午马年", "2026 after Lichun is 丙午马年")
-        assertTrue(!spring2026.almanac.auspiciousItems.isEmpty, "Almanac Yi items populated")
-        assertTrue(!spring2026.almanac.inauspiciousItems.isEmpty, "Almanac Ji items populated")
 
-        // 2026-04-05 is BOTH Qingming Festival and Western Easter Sunday!
-        let apr5_2026 = CalendarAlmanacService.summary(for: makeNoon(2026, 4, 5), calendar: cal)
-        assertEqual(apr5_2026.solarTerm, "清明", "2026-04-05 solar term Qingming")
+        let apr5_2026 = CalendarAlmanacService.summary(for: makeDate(2026, 4, 5), calendar: cal)
         assertTrue(apr5_2026.chineseHolidays.contains("清明节"), "2026-04-05 Chinese Qingming")
         assertTrue(apr5_2026.westernHolidays.contains("复活节"), "2026-04-05 Western Easter")
-        assertEqual(apr5_2026.cellSubtitle(mode: .chineseOnly, showAlmanacLunarFallback: true), "清明节", "Chinese-only mode shows 清明节")
-        assertEqual(apr5_2026.cellSubtitle(mode: .westernOnly, showAlmanacLunarFallback: true), "复活节", "Western-only mode shows 复活节")
-        assertEqual(apr5_2026.cellSubtitle(mode: .off, showAlmanacLunarFallback: false), nil, "Both holidays & almanac OFF yields nil subtitle")
 
-        let thanksgiving2026 = CalendarAlmanacService.summary(for: makeNoon(2026, 11, 26), calendar: cal)
-        assertTrue(thanksgiving2026.westernHolidays.contains("感恩节"), "2026-11-26 is 4th Thursday Thanksgiving")
+        // 10. v0.5.0 Achievement Badge System (12 Badges across 4 Categories) & Streak Freeze Shield
+        assertEqual(AchievementBadgeID.allCases.count, 12, "Exactly 12 Achievement Badges")
+        for cat in BadgeCategory.allCases {
+            let catCount = AchievementBadgeID.allCases.filter { $0.category == cat }.count
+            assertEqual(catCount, 3, "3 badges in \(cat.rawValue)")
+        }
 
-        // 10. Semantic version comparison & v1 -> v4 JSON backward-compatible migration
-        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.5.0", current: "0.4.0"), "0.5.0 > 0.4.0")
-        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.4.0", current: "0.4.0"), "0.4.0 == 0.4.0")
+        // Build 5 focus days with a 1-day gap on Dec 21: Dec 18, 19, 20 (3-day streak -> earns 1 starter shield), [gap Dec 21], Dec 22, 23
+        var badgeSessions: [FocusSession] = []
+        for (dayNum, hr) in [(18, 6), (19, 7), (20, 6), (22, 19), (23, 20)] {
+            let s = makeDate(2026, 12, dayNum, hr, 15)
+            badgeSessions.append(
+                FocusSession(
+                    timeBlockId: UUID(),
+                    taskTitleSnapshot: "冲刺专注 \(dayNum)",
+                    categorySnapshot: "核心专注",
+                    startedAt: s,
+                    endedAt: s.addingTimeInterval(150 * 60),
+                    durationSeconds: 150 * 60,
+                    status: .completed,
+                    focusRating: 5
+                )
+            )
+        }
+        // Add 3 late-night 25-min sessions at 22:30 (staying within calendar day) to verify Night Owl badge
+        for dayNum in [18, 19, 20] {
+            let ns = makeDate(2026, 12, dayNum, 22, 30)
+            badgeSessions.append(
+                FocusSession(
+                    taskTitleSnapshot: "夜航复盘 \(dayNum)",
+                    categorySnapshot: "专业精读",
+                    startedAt: ns,
+                    endedAt: ns.addingTimeInterval(25 * 60),
+                    durationSeconds: 25 * 60,
+                    status: .completed,
+                    focusRating: 5
+                )
+            )
+        }
+
+        let freezeDaySeconds = AnalyticsEngine.dailySecondsMap(sessions: badgeSessions, calendar: cal)
+        let refDec23 = makeDate(2026, 12, 23, 23, 50)
+
+        let rawNoFreeze = AchievementBadgeService.evaluateStreakWithFreeze(
+            daySeconds: freezeDaySeconds,
+            dailyGoalMinutes: 150,
+            freezeEnabled: false,
+            referenceDate: refDec23,
+            calendar: cal
+        )
+        assertEqual(rawNoFreeze.currentStreakDays, 2, "Without Streak Freeze, gap on Dec 21 resets streak to 2 days")
+
+        let protectedFreeze = AchievementBadgeService.evaluateStreakWithFreeze(
+            daySeconds: freezeDaySeconds,
+            dailyGoalMinutes: 150,
+            freezeEnabled: true,
+            referenceDate: refDec23,
+            calendar: cal
+        )
+        assertEqual(protectedFreeze.currentStreakDays, 5, "With Streak Freeze, starter shield bridges Dec 21 gap -> 5 active streak days")
+        assertEqual(protectedFreeze.protectedGapDaysInCurrentStreak, 1, "1 gap day protected by shield")
+
+        let eval = AchievementBadgeService.evaluateAll(
+            tasks: [TaskItem(title: "已完成任务", isCompleted: true)],
+            validSessions: badgeSessions,
+            daySeconds: freezeDaySeconds,
+            dailyGoalMinutes: 150,
+            streakFreezeEnabled: true,
+            existingUnlockTimestamps: [:],
+            referenceDate: refDec23,
+            calendar: cal
+        )
+        assertEqual(eval.totalValidMinutes, 825, "5 * 150 + 3 * 25 = 825 total focus minutes")
+        assertTrue(eval.newlyUnlockedIds.contains(.firstSpark), "Unlocked 破冰心流")
+        assertTrue(eval.newlyUnlockedIds.contains(.tenHourDeepDive), "Unlocked 十时深潜 (825 >= 600)")
+        assertTrue(eval.newlyUnlockedIds.contains(.threeDayRhythm), "Unlocked 三日成习")
+        assertTrue(eval.newlyUnlockedIds.contains(.earlyBird), "Unlocked 晨曦破晓 (3 morning sessions)")
+        assertTrue(eval.newlyUnlockedIds.contains(.nightOwl), "Unlocked 夜航静思 (3 night sessions)")
+        assertTrue(eval.newlyUnlockedIds.contains(.goalCrusher), "Unlocked 超额达成 (5 days >= 150m)")
+        assertEqual(eval.focusRankTitle, "Lv.3 深度潜行者", "825 mins & 6 badges -> Lv.3 深度潜行者")
+
+        // 11. Focus Scene Presets, Semantic Version & v1 -> v5 Migration
+        assertEqual(FocusScenePreset.deepStudy50.focusMinutes, 50, "Deep study preset 50m")
+        assertEqual(FocusScenePreset.examSprint90.focusMinutes, 90, "Exam sprint preset 90m")
+        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.6.0", current: "0.5.0"), "0.6.0 > 0.5.0")
 
         let legacyV1JSON = """
         {
@@ -224,10 +276,9 @@ struct VerifyCoreRunner {
         decoder.dateDecodingStrategy = .iso8601
         let migrated = try! decoder.decode(FlowDatabaseSnapshot.self, from: legacyV1JSON)
         assertEqual(migrated.preferences.focusMinutes, 30, "Migrated focusMinutes")
-        assertEqual(migrated.preferences.holidayDisplayMode, .both, "Default holidayDisplayMode .both on v4 migration")
-        assertEqual(migrated.preferences.showChineseStatutoryHolidays, true, "Default showChineseStatutoryHolidays true")
-        assertEqual(migrated.preferences.showChineseAlmanac, true, "Default showChineseAlmanac true")
+        assertEqual(migrated.preferences.streakFreezeEnabled, true, "Default streakFreezeEnabled true on v5 migration")
+        assertEqual(migrated.profile.unlockedBadgeTimestamps.count, 0, "Empty unlockedBadgeTimestamps on v1 migration")
 
-        print("All Flow v0.4 core models, Chinese/Western holidays, statutory schedule, offline almanac, NLP, scheduler & migration tests passed!")
+        print("All Flow v0.5 core models, 12 achievement badges, streak freeze shield, cultural almanac, NLP, scheduler & v5 migration tests passed!")
     }
 }

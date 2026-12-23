@@ -30,7 +30,7 @@ env:
 
 jobs:
   build-ipa:
-    name: Build Unsigned Flow.ipa (v0.4 Flat UI, Holidays & Almanac Edition)
+    name: Build Unsigned Flow.ipa (v0.5 Unified Settings & Achievement Badges Edition)
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
@@ -52,12 +52,13 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Verify Core Models, Cultural Almanac, Statutory Holidays, NLP & Analytics Tests
+      - name: Verify Core Models, Achievement Badges, Cultural Almanac, NLP & Analytics Tests
         run: |
           swiftc \
             Flow/Core/Models.swift \
             Flow/Core/AnalyticsEngine.swift \
             Flow/Services/CalendarAlmanacService.swift \
+            Flow/Services/AchievementBadgeService.swift \
             Flow/Services/NaturalLanguageService.swift \
             Flow/Services/UpdateCheckerService.swift \
             scripts/verify_core.swift \
@@ -148,18 +149,18 @@ jobs:
           path: Flow.ipa
           if-no-files-found: error
 
-      - name: Publish Flow.ipa (v0.4.0) to GitHub Releases
+      - name: Publish Flow.ipa (v0.5.0) to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
-            TAG_NAME="v0.4.0"
+            TAG_NAME="v0.5.0"
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" Flow.ipa --clobber
           else
             gh release create "$TAG_NAME" Flow.ipa \
-              --title "Flow ${TAG_NAME} — Pure Flat UI, Holidays, Statutory Schedule & Almanac Edition" \
-              --notes "Flow v0.4.0 视觉层级重构与人文日历升级：1) 严格仅在底部原生 TabBar（含悬浮计时舱）与顶部导航功能键调用 Apple 原生 Liquid Glass，所有内页卡片、时间块、专注按钮与统计图表统一为与“待办/我的”一致的零模糊纯净黑白扁平化设计；2) 日历新增扁平化周视图与可展开 42 格月网格，支持中国节日/西方节日/中西方合并/关闭四档即时切换；3) 内置 2026–2027 国务院官方节假日与调休安排（“休 / 班”角标独立开关，并联动“工作日”周期任务自动跳过法定假日及包含调休上班日）；4) 内置离线传统黄历引擎（干支纪年/二十四节气/建除十二直/宜忌/冲煞/吉神方位/彭祖百忌，支持独立开启与关闭）；5) 新增 iOS 控制中心/锁屏/操作按钮一键专注 ControlWidget。"
+              --title "Flow ${TAG_NAME} — Unified Settings Hierarchy & Monochrome Achievement Badges Edition" \
+              --notes "Flow v0.5.0 “我的”页面深度规整与心流成就徽章系统升级：1) 参照 iOS 原生“设置”重构二级收纳架构，全站所有一级/二级设置项 100% 统一配备 28x28pt 黑白圆角图标底座，首页精简为通行证段位卡、徽章馆预览卡与 6 大清爽二级设置页；2) 全新 12 枚黑白极简扁平成就徽章系统（涵盖时长里程碑、自律连击、极客时刻、规划掌控四大系列，支持历史数据自动回溯点亮、实时解锁顶部贺卡横幅、一键佩戴为通行证头像勋章与高清黑白勋章墙海报分享）；3) 新增连续打卡“节律休整护盾（Streak Freeze）”，自动保护单日未打卡不断签；4) 新增三档专注场景预设速切（经典番茄 25/5、深度研学 50/10、长时冲刺 90/15）与自定义分类重命名/排序/清理管理器。"
           fi
