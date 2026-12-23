@@ -6,12 +6,21 @@ struct PomodoroView: View {
     @Environment(FlowStore.self) private var store
     @State private var showingTaskPicker = false
     @State private var showingScratchpadSheet = false
+    @State private var showingManualEntrySheet = false
+    @State private var showingStrictAbortConfirm = false
+    @State private var bannerMessage: String?
 
     private let liveActivityTip = FocusLiveActivityTip()
 
     private var boundTask: TaskItem? {
         guard let tid = store.activeTimer.selectedTaskId else { return nil }
         return store.tasks.first { $0.id == tid }
+    }
+
+    private var canExtendPomodoro: Bool {
+        guard store.activeTimer.mode == .pomodoro else { return false }
+        return store.activeTimer.phase == .focusing
+            || (store.activeTimer.phase == .paused && store.activeTimer.phaseBeforePause == .focusing)
     }
 
     var body: some View {
@@ -47,6 +56,7 @@ struct PomodoroView: View {
                         activeTimer: store.activeTimer,
                         focusUnitMinutes: store.preferences.focusMinutes,
                         liveActivityEnabled: store.preferences.liveActivityEnabled,
+                        strictImmersionEnabled: store.preferences.strictImmersionEnabled,
                         boundTask: boundTask,
                         completedPomodoros: boundTask.map { store.completedPomodorosCount(for: $0.id) } ?? 0
                     )
@@ -80,11 +90,44 @@ struct PomodoroView: View {
                     focusPresetAndSoundMenu
                 }
             }
+            .overlay(alignment: .top) {
+                if let msg = bannerMessage {
+                    Text(msg)
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .flowFlatCapsule()
+                        .padding(.top, 6)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
             .sheet(isPresented: $showingTaskPicker) {
                 FocusTaskPickerSheet()
             }
             .sheet(isPresented: $showingScratchpadSheet) {
                 FocusScratchpadSheet()
+            }
+            .sheet(isPresented: $showingManualEntrySheet) {
+                ManualFocusSessionEntrySheet { mins in
+                    flashNotice("已补录 \(mins) 分钟专注并同步更新统计与徽章")
+                }
+            }
+            .alert("严格深潜保护中", isPresented: $showingStrictAbortConfirm) {
+                Button("继续保持心流", role: .cancel) {}
+                Button("确认提前结束", role: .destructive) {
+                    store.finishOrStopActiveTimer(markCompleted: false)
+                }
+            } message: {
+                Text("当前已专注超过 3 分钟。提前结束将被记为中途停止，确定要中断本轮专注吗？")
+            }
+        }
+    }
+
+    private func flashNotice(_ text: String) {
+        withAnimation(.snappy) { bannerMessage = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            withAnimation(.snappy) {
+                if bannerMessage == text { bannerMessage = nil }
             }
         }
     }
@@ -143,7 +186,27 @@ struct PomodoroView: View {
                 }
             }
 
-            Section("白噪音音色（AVAudioEngine 原生合成）") {
+            Section("心流护航与补录") {
+                Toggle(
+                    "严格深潜模式（防误触退出+后台拉回）",
+                    isOn: Binding(
+                        get: { store.preferences.strictImmersionEnabled },
+                        set: {
+                            var p = store.preferences
+                            p.strictImmersionEnabled = $0
+                            store.updatePreferences(p)
+                        }
+                    )
+                )
+
+                Button {
+                    showingManualEntrySheet = true
+                } label: {
+                    Label("手动补录专注流水", systemImage: "clock.badge.checkmark")
+                }
+            }
+
+            Section("白噪音音色（0.8s 柔和淡入淡出）") {
                 Picker("环境音", selection: Binding(
                     get: { store.preferences.ambientPreset },
                     set: { store.setAmbientPreset($0) }
@@ -224,6 +287,12 @@ struct PomodoroView: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
+
+            if store.preferences.strictImmersionEnabled {
+                Text("· 严格深潜")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
         }
     }
 
@@ -243,7 +312,7 @@ struct PomodoroView: View {
             .padding(.horizontal, 32)
 
         case .focusing:
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     store.pauseTimer()
                 } label: {
@@ -253,6 +322,21 @@ struct PomodoroView: View {
                         .padding(.vertical, 13)
                 }
                 .flowFlatSecondaryButton(cornerRadius: 14)
+
+                if canExtendPomodoro {
+                    Button {
+                        if store.extendActiveFocus(byMinutes: 5) {
+                            flashNotice("心流已续杯 +5 分钟（灵动岛已同步）")
+                        }
+                    } label: {
+                        Text("+5m")
+                            .font(.subheadline.monospacedDigit().weight(.bold))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                    }
+                    .flowFlatSecondaryButton(cornerRadius: 14)
+                    .accessibilityLabel("延长本轮专注 5 分钟")
+                }
 
                 Button {
                     store.finishOrStopActiveTimer(markCompleted: true)
@@ -264,10 +348,10 @@ struct PomodoroView: View {
                 }
                 .flowFlatPrimaryButton(cornerRadius: 14)
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 24)
 
         case .paused:
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button {
                     store.resumeTimer()
                 } label: {
@@ -278,17 +362,35 @@ struct PomodoroView: View {
                 }
                 .flowFlatPrimaryButton(cornerRadius: 14)
 
+                if canExtendPomodoro {
+                    Button {
+                        if store.extendActiveFocus(byMinutes: 5) {
+                            flashNotice("已延长本轮目标时长 +5 分钟")
+                        }
+                    } label: {
+                        Text("+5m")
+                            .font(.subheadline.monospacedDigit().weight(.bold))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                    }
+                    .flowFlatSecondaryButton(cornerRadius: 14)
+                }
+
                 Button(role: .destructive) {
-                    store.finishOrStopActiveTimer(markCompleted: false)
+                    if store.isStrictImmersionLocked() {
+                        showingStrictAbortConfirm = true
+                    } else {
+                        store.finishOrStopActiveTimer(markCompleted: false)
+                    }
                 } label: {
-                    Label("结束", systemImage: "xmark")
+                    Label("结束", systemImage: store.isStrictImmersionLocked() ? "lock.fill" : "xmark")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
                 }
                 .flowFlatSecondaryButton(cornerRadius: 14)
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 24)
 
         case .shortBreak, .longBreak:
             HStack(spacing: 12) {
@@ -318,7 +420,7 @@ struct PomodoroView: View {
 
     private var quickUtilityPillsRow: some View {
         let pendingNotesCount = store.scratchpadEntries.filter { !$0.convertedToTask }.count
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Button {
                 showingScratchpadSheet = true
             } label: {
@@ -327,8 +429,18 @@ struct PomodoroView: View {
                     systemImage: "note.text.badge.plus"
                 )
                 .font(.caption.weight(.semibold))
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+            }
+            .flowFlatSecondaryButton(cornerRadius: 10)
+
+            Button {
+                showingManualEntrySheet = true
+            } label: {
+                Label("补录专注", systemImage: "clock.badge.checkmark")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
             }
             .flowFlatSecondaryButton(cornerRadius: 10)
 
@@ -337,17 +449,18 @@ struct PomodoroView: View {
             } label: {
                 Label("常亮桌面钟", systemImage: "deskclock")
                     .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 8)
             }
             .flowFlatSecondaryButton(cornerRadius: 10)
         }
+        .padding(.horizontal, 16)
     }
 
     private var ambientAudioControlStrip: some View {
         VStack(spacing: 10) {
             HStack {
-                Label("原生合成白噪音", systemImage: store.preferences.ambientPreset.symbolName)
+                Label("原生合成白噪音 · 休息自动淡出", systemImage: store.preferences.ambientPreset.symbolName)
                     .font(.footnote.weight(.medium))
                 Spacer()
                 Picker("白噪音", selection: Binding(
@@ -393,28 +506,44 @@ struct PomodoroView: View {
                 Text("今日专注流水")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("\(todayList.count) 条")
+                Button {
+                    showingManualEntrySheet = true
+                } label: {
+                    Text("+ 补录")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+                Text("· \(todayList.count) 条")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
             if todayList.isEmpty {
-                Text("暂无今日流水，点击开始专注后将自动同步至灵动岛与 SwiftData 数据库。")
+                Text("暂无今日流水，点击开始专注（或忘记开计时点击“+ 补录”）将同步写入统计与灵动岛。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                     .flowFlatCard(cornerRadius: 12)
             } else {
-                ForEach(todayList.prefix(5)) { session in
+                ForEach(todayList.prefix(6)) { session in
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
+                        HStack(spacing: 6) {
                             Circle()
                                 .fill(Color.primary)
                                 .frame(width: 6, height: 6)
                             Text(session.taskTitleSnapshot)
                                 .font(.footnote.weight(.medium))
                                 .lineLimit(1)
+                            if session.isManualEntry {
+                                Text("补录")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.primary.opacity(0.07), in: Capsule())
+                            }
                             Spacer()
                             if let rating = session.focusRating {
                                 Text(String(repeating: "★", count: rating))
@@ -434,6 +563,13 @@ struct PomodoroView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .flowFlatCard(cornerRadius: 12)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            store.deleteFocusSession(session.id)
+                        } label: {
+                            Label("删除该条流水", systemImage: "trash")
+                        }
+                    }
                 }
             }
         }
@@ -447,6 +583,7 @@ private struct ChronographLiveDialView: View {
     let activeTimer: ActiveTimerSnapshot
     let focusUnitMinutes: Int
     let liveActivityEnabled: Bool
+    let strictImmersionEnabled: Bool
     let boundTask: TaskItem?
     let completedPomodoros: Int
 
@@ -504,9 +641,13 @@ private struct ChronographLiveDialView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Text(liveActivityEnabled ? "灵动岛与锁屏实时同步" : "零轮询时间戳抗休眠引擎")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                Text(
+                    liveActivityEnabled
+                        ? (strictImmersionEnabled ? "严格深潜 · 锁屏与灵动岛可直接操控" : "锁屏与灵动岛支持免解锁直控")
+                        : "零轮询时间戳抗休眠引擎"
+                )
+                .font(.caption2)
+                .foregroundStyle(.secondary)
             }
         }
         .padding(28)
@@ -543,6 +684,165 @@ private struct StaticWatchTicksCanvas: View {
                     style: StrokeStyle(lineWidth: isMajor ? 1.6 : 1.0, lineCap: .round)
                 )
             }
+        }
+    }
+}
+
+/// Retroactive Focus Session Entry Sheet (when user forgot to press Start Timer)
+struct ManualFocusSessionEntrySheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let onSaved: ((Int) -> Void)?
+
+    @State private var selectedTaskId: UUID? = nil
+    @State private var customTitle: String = ""
+    @State private var selectedCategory: String = "核心专注"
+    @State private var durationMinutes: Int = 25
+    @State private var startedAt: Date = Date().addingTimeInterval(-25 * 60)
+    @State private var rating: Int = 5
+    @State private var reflectionNote: String = ""
+    @State private var validationMessage: String? = nil
+
+    init(onSaved: ((Int) -> Void)? = nil) {
+        self.onSaved = onSaved
+    }
+
+    private let quickDurations = [25, 45, 50, 90]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("归属事项与分类") {
+                    Picker("关联已有待办", selection: $selectedTaskId) {
+                        Text("独立补录（自定义标题）").tag(UUID?.none)
+                        ForEach(store.tasks.filter { !$0.isCompleted }) { task in
+                            Text(task.title).tag(UUID?.some(task.id))
+                        }
+                    }
+                    .onChange(of: selectedTaskId) { _, newId in
+                        if let tid = newId, let matched = store.tasks.first(where: { $0.id == tid }) {
+                            selectedCategory = matched.category
+                        }
+                    }
+
+                    if selectedTaskId == nil {
+                        TextField("专注事项标题（如：专业文献精读）", text: $customTitle)
+                        Picker("专注分类", selection: $selectedCategory) {
+                            ForEach(store.categories, id: \.self) { cat in
+                                Text(cat).tag(cat)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    HStack(spacing: 8) {
+                        ForEach(quickDurations, id: \.self) { mins in
+                            let selected = (durationMinutes == mins)
+                            Button {
+                                durationMinutes = mins
+                                startedAt = min(startedAt, Date().addingTimeInterval(-TimeInterval(mins * 60)))
+                            } label: {
+                                Text("\(mins)分")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(selected ? FlowTheme.invertedForeground : .primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        selected ? Color.primary : Color.primary.opacity(0.06),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Stepper("专注时长：\(durationMinutes) 分钟", value: $durationMinutes, in: 5...240, step: 5)
+
+                    DatePicker(
+                        "开始时间",
+                        selection: $startedAt,
+                        in: ...Date(),
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                } header: {
+                    Text("时间与时长（不可超过当前时刻）")
+                } footer: {
+                    if let msg = validationMessage {
+                        Text(msg)
+                            .foregroundStyle(FlowTheme.coral)
+                    } else {
+                        Text("补录记录将带有“补录”标记，自动计入 12 周热力图、微习惯进度与心流徽章。")
+                    }
+                }
+
+                Section("心流自评与复盘笔记") {
+                    HStack(spacing: 12) {
+                        ForEach(1...5, id: \.self) { star in
+                            Button {
+                                rating = star
+                                store.triggerSelectionHaptic()
+                            } label: {
+                                Image(systemName: star <= rating ? "star.fill" : "star")
+                                    .font(.title3)
+                                    .foregroundStyle(star <= rating ? Color.primary : Color.secondary.opacity(0.4))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                        Text("\(rating) / 5")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    TextField("补充刚才推进的要点（可选）…", text: $reflectionNote, axis: .vertical)
+                        .lineLimit(2...4)
+                }
+            }
+            .navigationTitle("补录专注流水")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存补录") {
+                        commitManualEntry()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                selectedCategory = store.categories.first ?? "核心专注"
+                durationMinutes = store.preferences.focusMinutes
+                startedAt = Date().addingTimeInterval(-TimeInterval(store.preferences.focusMinutes * 60))
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func commitManualEntry() {
+        let now = Date()
+        guard startedAt <= now else {
+            validationMessage = "开始时间不能晚于当前时刻"
+            return
+        }
+        let task = selectedTaskId.flatMap { id in store.tasks.first(where: { $0.id == id }) }
+        let ok = store.addManualFocusSession(
+            attributedTask: task,
+            customTitle: customTitle,
+            category: selectedCategory,
+            startedAt: startedAt,
+            durationMinutes: durationMinutes,
+            rating: rating,
+            reflectionNote: reflectionNote
+        )
+        if ok {
+            onSaved?(durationMinutes)
+            dismiss()
+        } else {
+            validationMessage = "请检查补录起止时间是否有效"
         }
     }
 }

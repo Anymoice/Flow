@@ -55,6 +55,8 @@ struct TodoListView: View {
     @State private var editingTask: TaskItem?
     @State private var showingNewTaskSheet = false
     @State private var showingMilestoneSheet = false
+    @State private var showingMicroHabitsSheet = false
+    @State private var showingTemplatesSheet = false
     @State private var bannerNotice: String?
 
     private var scheduledTodayTaskIds: Set<UUID> {
@@ -143,6 +145,21 @@ struct TodoListView: View {
                         selectedCategoryFilter: $selectedCategoryFilter,
                         sortMode: $sortMode,
                         categories: store.categories,
+                        templates: store.taskTemplates,
+                        showMicroHabitsStrip: Binding(
+                            get: { store.preferences.showMicroHabitsStrip },
+                            set: {
+                                var p = store.preferences
+                                p.showMicroHabitsStrip = $0
+                                store.updatePreferences(p)
+                            }
+                        ),
+                        onApplyTemplate: { tpl in
+                            store.instantiateTaskFromTemplate(tpl, scheduleToday: false)
+                            notifyBanner("已从模板创建「\(tpl.name)」")
+                        },
+                        onOpenTemplates: { showingTemplatesSheet = true },
+                        onOpenMicroHabits: { showingMicroHabitsSheet = true },
                         onImportReminders: importRemindersAction,
                         onOpenMilestones: { showingMilestoneSheet = true },
                         onAddNewTask: { showingNewTaskSheet = true }
@@ -158,13 +175,25 @@ struct TodoListView: View {
                     }
                 }
                 .sheet(isPresented: $showingNewTaskSheet) {
-                    TaskEditorSheet(existingTask: nil)
+                    TaskEditorSheet(existingTask: nil) { notice in
+                        notifyBanner(notice)
+                    }
                 }
                 .sheet(item: $editingTask) { task in
-                    TaskEditorSheet(existingTask: task)
+                    TaskEditorSheet(existingTask: task) { notice in
+                        notifyBanner(notice)
+                    }
                 }
                 .sheet(isPresented: $showingMilestoneSheet) {
                     MilestoneManagerSheet()
+                }
+                .sheet(isPresented: $showingMicroHabitsSheet) {
+                    MicroHabitManagerSheet()
+                }
+                .sheet(isPresented: $showingTemplatesSheet) {
+                    TaskTemplateManagerSheet { createdTitle in
+                        notifyBanner("已应用模板创建「\(createdTitle)」")
+                    }
                 }
         }
     }
@@ -181,6 +210,8 @@ struct TodoListView: View {
     private var todoListBody: some View {
         let todayIds = scheduledTodayTaskIds
         let tasks = filteredTasks
+        let overdueCount = store.overdueIncompleteTasks.count
+
         return List {
             if !store.milestones.isEmpty {
                 Section {
@@ -190,6 +221,33 @@ struct TodoListView: View {
                     )
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowBackground(Color.clear)
+                }
+            }
+
+            if overdueCount > 0 {
+                Section {
+                    OverdueRolloverFlatBanner(
+                        overdueCount: overdueCount,
+                        onRolloverOnly: {
+                            let res = store.rolloverOverdueTasksToToday(autoScheduleIntoFreeSlots: false)
+                            notifyBanner("已将 \(res.rolledCount) 项逾期事项顺延至今日")
+                        },
+                        onRolloverAndSchedule: {
+                            let res = store.rolloverOverdueTasksToToday(autoScheduleIntoFreeSlots: true)
+                            notifyBanner("已顺延 \(res.rolledCount) 项并排入 \(res.scheduledCount) 个今日空闲时段")
+                        }
+                    )
+                }
+            }
+
+            if store.preferences.showMicroHabitsStrip {
+                Section {
+                    MicroHabitsDailyStripRow(
+                        habits: store.microHabits,
+                        todayCategoryMinutes: store.cachedTodayMinutesByCategory,
+                        onToggleHabit: { store.toggleMicroHabitToday($0.id) },
+                        onOpenManager: { showingMicroHabitsSheet = true }
+                    )
                 }
             }
 
@@ -212,7 +270,7 @@ struct TodoListView: View {
                     ContentUnavailableView(
                         searchText.isEmpty ? "没有匹配的待办事项" : "未找到“\(searchText)”",
                         systemImage: "checklist.checked",
-                        description: Text("支持输入“明天下午3点 方案推敲 #方案设计 !高优 3番茄”自动解析并排入日历。")
+                        description: Text("支持自然语言输入或点击右上角菜单从子步骤模板一键生成。")
                     )
                     .listRowBackground(Color.clear)
                 } else {
@@ -227,6 +285,10 @@ struct TodoListView: View {
                             onScheduleToday: {
                                 store.scheduleTaskIntoNextAvailableSlot(task, on: Date())
                                 notifyBanner("已智能排入今日日历空闲时段")
+                            },
+                            onSaveAsTemplate: {
+                                store.saveTaskAsTemplate(from: task)
+                                notifyBanner("已存为常用模板「\(task.title)」")
                             },
                             onMoveQuadrant: { q in store.moveTaskToQuadrant(task.id, quadrant: q) },
                             onEdit: { editingTask = task },
@@ -245,6 +307,18 @@ struct TodoListView: View {
                         Text("· \(cat)")
                     }
                     Spacer()
+                    if !store.taskTemplates.isEmpty {
+                        Button {
+                            showingTemplatesSheet = true
+                        } label: {
+                            Text("模板(\(store.taskTemplates.count))")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                    }
                     Text("\(tasks.count) 项")
                         .monospacedDigit()
                 }
@@ -256,6 +330,7 @@ struct TodoListView: View {
     private var eisenhowerMatrixBody: some View {
         let activeTasks = store.tasks.filter { !$0.isCompleted }
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+        let overdueCount = store.overdueIncompleteTasks.count
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -264,6 +339,33 @@ struct TodoListView: View {
                         milestones: store.milestones,
                         onManageTap: { showingMilestoneSheet = true }
                     )
+                }
+
+                if overdueCount > 0 {
+                    OverdueRolloverFlatBanner(
+                        overdueCount: overdueCount,
+                        onRolloverOnly: {
+                            let res = store.rolloverOverdueTasksToToday(autoScheduleIntoFreeSlots: false)
+                            notifyBanner("已顺延 \(res.rolledCount) 项逾期事项至今日")
+                        },
+                        onRolloverAndSchedule: {
+                            let res = store.rolloverOverdueTasksToToday(autoScheduleIntoFreeSlots: true)
+                            notifyBanner("已顺延 \(res.rolledCount) 项并智能排入日历")
+                        }
+                    )
+                    .padding(12)
+                    .flowFlatCard(cornerRadius: 14)
+                }
+
+                if store.preferences.showMicroHabitsStrip {
+                    MicroHabitsDailyStripRow(
+                        habits: store.microHabits,
+                        todayCategoryMinutes: store.cachedTodayMinutesByCategory,
+                        onToggleHabit: { store.toggleMicroHabitToday($0.id) },
+                        onOpenManager: { showingMicroHabitsSheet = true }
+                    )
+                    .padding(14)
+                    .flowFlatCard(cornerRadius: 14)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -350,6 +452,11 @@ private struct TodoModernToolbarModifier: ViewModifier {
     @Binding var selectedCategoryFilter: String?
     @Binding var sortMode: TodoSortMode
     let categories: [String]
+    let templates: [TaskTemplateItem]
+    @Binding var showMicroHabitsStrip: Bool
+    let onApplyTemplate: (TaskTemplateItem) -> Void
+    let onOpenTemplates: () -> Void
+    let onOpenMicroHabits: () -> Void
     let onImportReminders: () -> Void
     let onOpenMilestones: () -> Void
     let onAddNewTask: () -> Void
@@ -421,6 +528,34 @@ private struct TodoModernToolbarModifier: ViewModifier {
 
             Divider()
 
+            if !templates.isEmpty {
+                Menu("从模板一键创建待办") {
+                    ForEach(templates) { tpl in
+                        Button {
+                            onApplyTemplate(tpl)
+                        } label: {
+                            Text("\(tpl.name)（\(tpl.subtaskTitles.count) 步 · \(tpl.estimatedPomodoros) 番茄）")
+                        }
+                    }
+                    Divider()
+                    Button(action: onOpenTemplates) {
+                        Label("管理全部子步骤模板", systemImage: "doc.on.doc")
+                    }
+                }
+            } else {
+                Button(action: onOpenTemplates) {
+                    Label("管理子步骤任务模板", systemImage: "doc.on.doc")
+                }
+            }
+
+            Button(action: onOpenMicroHabits) {
+                Label("管理日常微习惯打卡", systemImage: "leaf")
+            }
+
+            Toggle("显示顶部微习惯打卡栏", isOn: $showMicroHabitsStrip)
+
+            Divider()
+
             Button(action: onOpenMilestones) {
                 Label("管理目标倒数日", systemImage: "flag.checkered")
             }
@@ -437,6 +572,124 @@ private struct TodoModernToolbarModifier: ViewModifier {
         Button(action: onAddNewTask) {
             Image(systemName: "plus")
         }
+    }
+}
+
+// MARK: - v0.6.0 Pure Flat Smart Rollover Banner & Daily Micro-Habits Strip
+
+private struct OverdueRolloverFlatBanner: View {
+    let overdueCount: Int
+    let onRolloverOnly: () -> Void
+    let onRolloverAndSchedule: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.uturn.forward.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                Text("有 \(overdueCount) 项往日逾期未完成事项")
+                    .font(.footnote.weight(.semibold))
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Button(action: onRolloverOnly) {
+                    Text("顺延至今日")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                }
+                .flowFlatSecondaryButton(cornerRadius: 8)
+
+                Button(action: onRolloverAndSchedule) {
+                    Text("顺延并智能排入日历")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                }
+                .flowFlatPrimaryButton(cornerRadius: 8)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct MicroHabitsDailyStripRow: View {
+    let habits: [MicroHabitItem]
+    let todayCategoryMinutes: [String: Int]
+    let onToggleHabit: (MicroHabitItem) -> Void
+    let onOpenManager: () -> Void
+
+    var body: some View {
+        let now = Date()
+        let doneCount = habits.filter { $0.isCompleted(on: now) }.count
+
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("日常微习惯", systemImage: "leaf")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                if !habits.isEmpty {
+                    Text("今日 \(doneCount)/\(habits.count)")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("管理", action: onOpenManager)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+            }
+
+            if habits.isEmpty {
+                Button(action: onOpenManager) {
+                    Text("+ 添加每日固定微习惯（支持专注满时长自动点亮）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(habits) { habit in
+                            let isDone = habit.isCompleted(on: now)
+                            let streak = habit.currentStreak(reference: now)
+                            Button {
+                                onToggleHabit(habit)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption.weight(.bold))
+                                    Text(habit.title)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    if streak > 0 {
+                                        Text("\(streak)d")
+                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                            .opacity(0.75)
+                                    } else if let linked = habit.linkedCategory {
+                                        let cur = todayCategoryMinutes[linked, default: 0]
+                                        Text("\(cur)/\(habit.targetFocusMinutes)m")
+                                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                                            .opacity(0.7)
+                                    }
+                                }
+                                .foregroundStyle(isDone ? FlowTheme.invertedForeground : .primary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(
+                                    isDone ? Color.primary : Color.primary.opacity(0.06),
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -665,6 +918,7 @@ private struct NativeTaskRow: View {
     let onToggleSubtask: (UUID) -> Void
     let onStartFocus: () -> Void
     let onScheduleToday: () -> Void
+    let onSaveAsTemplate: () -> Void
     let onMoveQuadrant: (EisenhowerQuadrant) -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
@@ -709,6 +963,9 @@ private struct NativeTaskRow: View {
                     }
                 }
             }
+            Button(action: onSaveAsTemplate) {
+                Label("存为常用子步骤模板", systemImage: "doc.badge.plus")
+            }
             Button(action: onEdit) {
                 Label("编辑任务详情", systemImage: "slider.horizontal.3")
             }
@@ -738,7 +995,8 @@ private struct NativeTaskRow: View {
     }
 
     private var taskMainLabels: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let overdue = task.isOverdue()
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 if task.priority == .high && !task.isCompleted {
                     Text(task.isUrgent ? "!!" : "!")
@@ -764,7 +1022,11 @@ private struct NativeTaskRow: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
 
-                if task.recurrence != .none {
+                if overdue {
+                    Text("已逾期")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(FlowTheme.coral)
+                } else if task.recurrence != .none {
                     Label(task.recurrence.label, systemImage: "repeat")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -837,6 +1099,7 @@ struct TaskEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existingTask: TaskItem?
+    let onNotice: ((String) -> Void)?
 
     @State private var title: String = ""
     @State private var notes: String = ""
@@ -851,10 +1114,38 @@ struct TaskEditorSheet: View {
     @State private var scheduleIntoTodayCalendar: Bool = false
     @State private var subtasks: [SubtaskItem] = []
     @State private var newSubtaskTitle: String = ""
+    @State private var alsoSaveAsTemplate: Bool = false
+
+    init(existingTask: TaskItem?, onNotice: ((String) -> Void)? = nil) {
+        self.existingTask = existingTask
+        self.onNotice = onNotice
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                if existingTask == nil && !store.taskTemplates.isEmpty {
+                    Section("一键套用常用模板") {
+                        Menu {
+                            ForEach(store.taskTemplates) { tpl in
+                                Button {
+                                    applyTemplateFields(tpl)
+                                } label: {
+                                    Text("\(tpl.name) · \(tpl.subtaskTitles.count) 个子步骤")
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Label("从已保存的子步骤模板填入…", systemImage: "doc.on.doc")
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 Section("事项内容") {
                     TextField("标题", text: $title)
                     TextField("备注", text: $notes, axis: .vertical)
@@ -920,7 +1211,7 @@ struct TaskEditorSheet: View {
                     }
                 }
 
-                Section("子步骤") {
+                Section("子步骤与模板沉淀") {
                     ForEach(subtasks) { sub in
                         HStack {
                             Image(systemName: sub.isCompleted ? "checkmark.circle.fill" : "circle")
@@ -940,6 +1231,8 @@ struct TaskEditorSheet: View {
                         }
                         .disabled(newSubtaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+
+                    Toggle("同时沉淀为常用任务模板", isOn: $alsoSaveAsTemplate)
                 }
             }
             .navigationTitle(existingTask == nil ? "新建事项" : "事项详情")
@@ -976,10 +1269,22 @@ struct TaskEditorSheet: View {
         }
     }
 
+    private func applyTemplateFields(_ tpl: TaskTemplateItem) {
+        title = tpl.name
+        notes = tpl.notes
+        category = tpl.category
+        priority = tpl.priority
+        isUrgent = tpl.isUrgent
+        estimatedPomodoros = tpl.estimatedPomodoros
+        subtasks = tpl.subtaskTitles.map { SubtaskItem(title: $0) }
+        store.triggerSelectionHaptic()
+    }
+
     private func saveTask() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        let finalTask: TaskItem
         if var existing = existingTask {
             existing.title = trimmed
             existing.notes = notes
@@ -991,6 +1296,7 @@ struct TaskEditorSheet: View {
             existing.dueDate = hasDueDate ? dueDate : nil
             existing.subtasks = subtasks
             store.updateTask(existing)
+            finalTask = existing
         } else {
             let created = TaskItem(
                 title: trimmed,
@@ -1004,6 +1310,243 @@ struct TaskEditorSheet: View {
                 subtasks: subtasks
             )
             store.addTask(created, scheduleToday: scheduleIntoTodayCalendar)
+            finalTask = created
+        }
+
+        if alsoSaveAsTemplate {
+            store.saveTaskAsTemplate(from: finalTask)
+            onNotice?("已保存事项并沉淀为模板")
+        }
+    }
+}
+
+struct MicroHabitManagerSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var newTitle: String = ""
+    @State private var newSymbol: String = "book.closed"
+    @State private var enableFocusAutoLink: Bool = true
+    @State private var selectedCategory: String = "专业精读"
+    @State private var targetFocusMinutes: Int = 25
+
+    private let symbolOptions = ["book.closed", "flame", "moon.stars", "pencil.and.outline", "sparkles", "figure.walk"]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    TextField("习惯名称（如：晨读文献 25m / 晚间日清）", text: $newTitle)
+
+                    Picker("图标", selection: $newSymbol) {
+                        ForEach(symbolOptions, id: \.self) { sym in
+                            Label(sym, systemImage: sym).tag(sym)
+                        }
+                    }
+
+                    Toggle("关联专注分类自动打卡", isOn: $enableFocusAutoLink)
+
+                    if enableFocusAutoLink {
+                        Picker("关联分类", selection: $selectedCategory) {
+                            ForEach(store.categories, id: \.self) { cat in
+                                Text(cat).tag(cat)
+                            }
+                        }
+                        Stepper("当日达标时长：\(targetFocusMinutes) 分钟", value: $targetFocusMinutes, in: 10...180, step: 5)
+                    }
+
+                    Button("添加日常微习惯") {
+                        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        store.addMicroHabit(
+                            MicroHabitItem(
+                                title: trimmed,
+                                symbolName: newSymbol,
+                                linkedCategory: enableFocusAutoLink ? selectedCategory : nil,
+                                targetFocusMinutes: targetFocusMinutes
+                            )
+                        )
+                        newTitle = ""
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } header: {
+                    Text("新增日常微习惯")
+                } footer: {
+                    Text("开启“关联专注分类自动打卡”后，只要当日在该分类有效专注满目标时长，无需手点也会自动完成今日打卡；任意微习惯累计打卡满 14 天可点亮「习惯长青」徽章。")
+                }
+
+                Section("当前日常微习惯") {
+                    if store.microHabits.isEmpty {
+                        Text("暂无微习惯")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.microHabits) { habit in
+                            let doneToday = habit.isCompleted(on: Date())
+                            HStack(spacing: 12) {
+                                Button {
+                                    store.toggleMicroHabitToday(habit.id)
+                                } label: {
+                                    Image(systemName: doneToday ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.plain)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(habit.title)
+                                        .font(.subheadline.weight(.semibold))
+                                    if let linked = habit.linkedCategory {
+                                        Text("自动联动：\(linked) ≥ \(habit.targetFocusMinutes)分 · 累计 \(habit.totalCompletedDaysCount()) 天")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("手动轻点打卡 · 累计 \(habit.totalCompletedDaysCount()) 天")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+
+                                Spacer()
+
+                                Text("连击 \(habit.currentStreak())d")
+                                    .font(.caption.monospacedDigit().weight(.bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    store.deleteMicroHabit(habit.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("日常微习惯")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                selectedCategory = store.categories.first ?? "专业精读"
+            }
+        }
+    }
+}
+
+struct TaskTemplateManagerSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let onInstantiated: ((String) -> Void)?
+
+    @State private var name: String = ""
+    @State private var category: String = "核心专注"
+    @State private var estimatedPomodoros: Int = 2
+    @State private var rawStepsText: String = ""
+
+    init(onInstantiated: ((String) -> Void)? = nil) {
+        self.onInstantiated = onInstantiated
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("可用子步骤模板（点击一键生成待办）") {
+                    if store.taskTemplates.isEmpty {
+                        Text("暂无模板，可在下方新建或在任意待办长按“存为常用子步骤模板”。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.taskTemplates) { tpl in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(tpl.name)
+                                        .font(.subheadline.weight(.semibold))
+                                    Text("\(tpl.category) · \(tpl.estimatedPomodoros) 番茄 · \(tpl.subtaskTitles.count) 个子步骤")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    if !tpl.subtaskTitles.isEmpty {
+                                        Text(tpl.subtaskTitles.joined(separator: " → "))
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Button("生成") {
+                                    store.instantiateTaskFromTemplate(tpl, scheduleToday: false)
+                                    onInstantiated?(tpl.name)
+                                    dismiss()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .flowFlatPrimaryButton(cornerRadius: 8)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    store.deleteTaskTemplate(tpl.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    TextField("模板标题（如：章节文献精读与笔记闭环）", text: $name)
+                    Picker("默认分类", selection: $category) {
+                        ForEach(store.categories, id: \.self) { cat in
+                            Text(cat).tag(cat)
+                        }
+                    }
+                    Stepper("默认预估：\(estimatedPomodoros) 番茄", value: $estimatedPomodoros, in: 1...12)
+                    TextField("输入子步骤（每行一个步骤）…", text: $rawStepsText, axis: .vertical)
+                        .lineLimit(3...6)
+
+                    Button("保存新模板") {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        let steps = rawStepsText
+                            .components(separatedBy: .newlines)
+                            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        store.addTaskTemplate(
+                            TaskTemplateItem(
+                                name: trimmed,
+                                category: category,
+                                priority: .high,
+                                estimatedPomodoros: estimatedPomodoros,
+                                subtaskTitles: steps
+                            )
+                        )
+                        name = ""
+                        rawStepsText = ""
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } header: {
+                    Text("新建常用子步骤模板")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("子步骤任务模板")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                category = store.categories.first ?? "核心专注"
+            }
         }
     }
 }

@@ -15,6 +15,7 @@ public final class AmbientAudioService {
     private var sourceNode: AVAudioSourceNode?
     private var volumeScalar: Float = 0.45
     private var remoteCommandsConfigured = false
+    @ObservationIgnored private var fadeTask: Task<Void, Never>?
 
     public var onRemoteTogglePauseResume: (() -> Void)?
 
@@ -54,17 +55,31 @@ public final class AmbientAudioService {
         configureRemoteCommandsIfNeeded()
 
         guard preset != .off else {
-            stop()
+            fadeOutAndStop()
             return
         }
 
-        if isPlaying && activePreset == preset {
-            engine?.mainMixerNode.outputVolume = volumeScalar
-            updateNowPlayingInfo(taskTitle: taskTitle, preset: preset, durationSeconds: durationSeconds, elapsedSeconds: elapsedSeconds, rate: 1.0)
+        if let existingEngine = engine, activePreset == preset {
+            if !isPlaying {
+                existingEngine.mainMixerNode.outputVolume = 0.0
+                try? existingEngine.start()
+                isPlaying = true
+                rampMixerVolume(from: 0.0, to: volumeScalar, durationSeconds: 0.8)
+            } else {
+                fadeTask?.cancel()
+                existingEngine.mainMixerNode.outputVolume = volumeScalar
+            }
+            updateNowPlayingInfo(
+                taskTitle: taskTitle,
+                preset: preset,
+                durationSeconds: durationSeconds,
+                elapsedSeconds: elapsedSeconds,
+                rate: 1.0
+            )
             return
         }
 
-        stop()
+        stopImmediate()
         activePreset = preset
 
         #if os(iOS)
@@ -146,13 +161,15 @@ public final class AmbientAudioService {
 
         newEngine.attach(node)
         newEngine.connect(node, to: newEngine.mainMixerNode, format: format)
-        newEngine.mainMixerNode.outputVolume = volumeScalar
+        // Start at 0.0 volume and perform a smooth 0.8s linear fade-in
+        newEngine.mainMixerNode.outputVolume = 0.0
 
         do {
             try newEngine.start()
             self.engine = newEngine
             self.sourceNode = node
             self.isPlaying = true
+            rampMixerVolume(from: 0.0, to: volumeScalar, durationSeconds: 0.8)
             updateNowPlayingInfo(
                 taskTitle: taskTitle,
                 preset: preset,
@@ -168,13 +185,13 @@ public final class AmbientAudioService {
     }
 
     public func updateVolume(_ volume: Double) {
+        fadeTask?.cancel()
         volumeScalar = Float(max(0.02, min(1.0, volume)))
         engine?.mainMixerNode.outputVolume = volumeScalar
     }
 
     public func pauseAudio(taskTitle: String, durationSeconds: Int, elapsedSeconds: Int) {
-        guard isPlaying else { return }
-        engine?.pause()
+        guard isPlaying, let activeEngine = engine else { return }
         isPlaying = false
         updateNowPlayingInfo(
             taskTitle: taskTitle,
@@ -183,9 +200,54 @@ public final class AmbientAudioService {
             elapsedSeconds: elapsedSeconds,
             rate: 0.0
         )
+
+        let startVol = activeEngine.mainMixerNode.outputVolume
+        fadeTask?.cancel()
+        fadeTask = Task { @MainActor [weak self] in
+            let steps = 10
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: 45_000_000)
+                guard !Task.isCancelled, let self, self.engine === activeEngine, !self.isPlaying else { return }
+                let ratio = Float(steps - step) / Float(steps)
+                activeEngine.mainMixerNode.outputVolume = max(0.0, startVol * ratio)
+            }
+            if !Task.isCancelled, self?.isPlaying == false {
+                activeEngine.pause()
+            }
+        }
+    }
+
+    /// Smoothly fades out over ~0.65s when transitioning into a break or ending focus so ears never hear an abrupt cut.
+    public func fadeOutAndStop() {
+        guard isPlaying, let activeEngine = engine else {
+            stopImmediate()
+            return
+        }
+        isPlaying = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+
+        let startVol = activeEngine.mainMixerNode.outputVolume
+        fadeTask?.cancel()
+        fadeTask = Task { @MainActor [weak self] in
+            let steps = 12
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled, let self, self.engine === activeEngine, !self.isPlaying else { return }
+                let ratio = Float(steps - step) / Float(steps)
+                activeEngine.mainMixerNode.outputVolume = max(0.0, startVol * ratio)
+            }
+            guard !Task.isCancelled, let self, !self.isPlaying else { return }
+            self.stopImmediate()
+        }
     }
 
     public func stop() {
+        stopImmediate()
+    }
+
+    private func stopImmediate() {
+        fadeTask?.cancel()
+        fadeTask = nil
         engine?.stop()
         if let node = sourceNode {
             engine?.detach(node)
@@ -195,6 +257,20 @@ public final class AmbientAudioService {
         isPlaying = false
         activePreset = .off
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func rampMixerVolume(from startVolume: Float, to targetVolume: Float, durationSeconds: Double) {
+        fadeTask?.cancel()
+        let steps = 16
+        let stepNanos = UInt64((durationSeconds / Double(steps)) * 1_000_000_000)
+        fadeTask = Task { @MainActor [weak self] in
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: stepNanos)
+                guard !Task.isCancelled, let self, self.isPlaying, let eng = self.engine else { return }
+                let progress = Float(step) / Float(steps)
+                eng.mainMixerNode.outputVolume = startVolume + (targetVolume - startVolume) * progress
+            }
+        }
     }
 
     private func updateNowPlayingInfo(

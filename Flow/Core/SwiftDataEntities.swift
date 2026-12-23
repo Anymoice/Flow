@@ -136,6 +136,7 @@ public final class SDFocusSessionRecord {
     public var statusRaw: String
     public var focusRating: Int?
     public var reflectionNote: String = ""
+    public var isManualEntry: Bool = false
 
     public init(from session: FocusSession) {
         self.id = session.id
@@ -150,6 +151,7 @@ public final class SDFocusSessionRecord {
         self.statusRaw = session.status.rawValue
         self.focusRating = session.focusRating
         self.reflectionNote = session.reflectionNote
+        self.isManualEntry = session.isManualEntry
     }
 
     public func update(from session: FocusSession) {
@@ -164,6 +166,7 @@ public final class SDFocusSessionRecord {
         self.statusRaw = session.status.rawValue
         self.focusRating = session.focusRating
         self.reflectionNote = session.reflectionNote
+        self.isManualEntry = session.isManualEntry
     }
 
     public func toValue() -> FocusSession {
@@ -179,7 +182,8 @@ public final class SDFocusSessionRecord {
             durationSeconds: durationSeconds,
             status: SessionStatus(rawValue: statusRaw) ?? .completed,
             focusRating: focusRating,
-            reflectionNote: reflectionNote
+            reflectionNote: reflectionNote,
+            isManualEntry: isManualEntry
         )
     }
 }

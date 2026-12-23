@@ -36,7 +36,8 @@ public final class LiveActivityManager {
         }
 
         let isPaused = (timer.phase == .paused)
-        let countsDown = (timer.mode == .pomodoro || timer.phase.isBreak || timer.phaseBeforePause?.isBreak == true)
+        let isBreak = timer.phase.isBreak || (timer.phase == .paused && timer.phaseBeforePause?.isBreak == true)
+        let countsDown = (timer.mode == .pomodoro || isBreak)
         let start = timer.currentRunStartedAt ?? timer.sessionStartedAt ?? now
         let end: Date
         if isPaused {
@@ -56,6 +57,7 @@ public final class LiveActivityManager {
             endDate: end,
             countsDown: countsDown,
             isPaused: isPaused,
+            isBreakPhase: isBreak,
             pausedRemainingSeconds: timer.remainingSeconds(at: now),
             cycleIndex: (timer.completedFocusCycles % max(2, totalCycles)) + 1,
             totalCycles: max(2, totalCycles)
@@ -107,7 +109,10 @@ public final class LiveActivityManager {
         activePhaseTitle: String,
         primaryMilestone: CountdownMilestone?,
         todayCulturalSubtitle: String? = nil,
-        todayStatutoryBadge: String? = nil
+        todayStatutoryBadge: String? = nil,
+        streakDays: Int = 0,
+        activeDaysInWindow: Int = 0,
+        recentHeatmapLevels: [Int] = []
     ) {
         var milestoneDateText: String?
         if let ms = primaryMilestone {
@@ -131,6 +136,9 @@ public final class LiveActivityManager {
             milestoneTargetDateText: milestoneDateText,
             todayCulturalSubtitle: todayCulturalSubtitle,
             todayStatutoryBadge: todayStatutoryBadge,
+            streakDays: streakDays,
+            activeDaysInWindow: activeDaysInWindow,
+            recentHeatmapLevels: recentHeatmapLevels,
             updatedAt: Date()
         )
         snapshot.save()

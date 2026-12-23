@@ -8,8 +8,10 @@ struct AnalyticsView: View {
 
     @State private var selectedRange: AnalyticsRange = .month
     @State private var inspectedHour: Int?
+    @State private var selectedHeatmapDate: Date?
     @State private var snapshot: AnalyticsDashboardSnapshot = .empty
     @State private var showingExportSheet = false
+    @State private var showingSessionHistorySheet = false
 
     private var memoKey: String {
         "\(store.dataRevision)-\(selectedRange.rawValue)"
@@ -32,21 +34,18 @@ struct AnalyticsView: View {
                     categoryBreakdownCardSection
                     hourlyInteractiveChartSection
                     calibrationCardSection
+                    sessionHistoryEntryCard
                 }
                 .padding(16)
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("专注统计")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingExportSheet = true
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    .accessibilityLabel("导出周报 PDF、海报与统计表")
-                }
-            }
+            .modifier(
+                AnalyticsModernToolbarModifier(
+                    onOpenHistory: { showingSessionHistorySheet = true },
+                    onOpenExport: { showingExportSheet = true }
+                )
+            )
             .task(id: memoKey) {
                 recomputeSnapshot()
             }
@@ -55,6 +54,9 @@ struct AnalyticsView: View {
                     selectedRange: selectedRange,
                     snapshot: snapshot
                 )
+            }
+            .sheet(isPresented: $showingSessionHistorySheet) {
+                SessionHistoryManagerSheet()
             }
         }
     }
@@ -166,28 +168,116 @@ struct AnalyticsView: View {
         .flowFlatCard(cornerRadius: 14)
     }
 
+    private var inspectedHeatmapCell: HeatmapDayCell? {
+        guard let target = selectedHeatmapDate else { return nil }
+        let cal = Calendar.current
+        return snapshot.heatmapCells.first { cal.isDate($0.date, inSameDayAs: target) }
+    }
+
+    private func sessionsOnDate(_ date: Date) -> [FocusSession] {
+        let cal = Calendar.current
+        return AnalyticsEngine.validSessions(
+            from: store.sessions,
+            minimumValidMinutes: store.preferences.minimumValidMinutes
+        ).filter { cal.isDate($0.startedAt, inSameDayAs: date) }
+    }
+
+    private func formatHeatmapInspectionDate(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEE"
+        return f.string(from: date)
+    }
+
     private var heatmapCardSection: some View {
-        let rows = Array(repeating: GridItem(.fixed(15), spacing: 5), count: 7)
+        let rows = Array(repeating: GridItem(.fixed(16), spacing: 5), count: 7)
         let activeDays = snapshot.heatmapCells.filter { $0.minutes > 0 }.count
+        let inspected = inspectedHeatmapCell
+        let cal = Calendar.current
+
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("近 12 周专注热力图")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("活跃 \(activeDays) 天")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                if let cell = inspected {
+                    let count = sessionsOnDate(cell.date).count
+                    Text("\(formatHeatmapInspectionDate(cell.date)) · \(FlowTheme.formatDurationMinutes(cell.minutes)) · \(count) 轮")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.primary)
+                } else {
+                    Text("活跃 \(activeDays) 天 · 轻点方格检视单日")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(rows: rows, spacing: 5) {
                     ForEach(snapshot.heatmapCells) { cell in
-                        RoundedRectangle(cornerRadius: 3.5)
-                            .fill(FlowTheme.heatmapColor(level: cell.intensityLevel, colorScheme: colorScheme))
-                            .frame(width: 15, height: 15)
+                        let isSelected = selectedHeatmapDate.map { cal.isDate($0, inSameDayAs: cell.date) } ?? false
+                        Button {
+                            withAnimation(.snappy(duration: 0.18)) {
+                                if isSelected {
+                                    selectedHeatmapDate = nil
+                                } else {
+                                    selectedHeatmapDate = cell.date
+                                }
+                            }
+                            store.triggerSelectionHaptic()
+                        } label: {
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                .fill(FlowTheme.heatmapColor(level: cell.intensityLevel, colorScheme: colorScheme))
+                                .frame(width: 16, height: 16)
+                                .overlay {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                            .strokeBorder(FlowTheme.coral, lineWidth: 1.6)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.vertical, 2)
+            }
+
+            if let cell = inspected {
+                let dayList = sessionsOnDate(cell.date)
+                if !dayList.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(dayList.prefix(3)) { s in
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color.primary)
+                                    .frame(width: 5, height: 5)
+                                Text(s.taskTitleSnapshot)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                if s.isManualEntry {
+                                    Text("补录")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("\(max(1, Int(round(Double(s.durationSeconds) / 60.0))))分")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if dayList.count > 3 {
+                            Button {
+                                showingSessionHistorySheet = true
+                            } label: {
+                                Text("查看当日全部 \(dayList.count) 条记录 →")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
             }
 
             HStack(spacing: 5) {
@@ -203,7 +293,7 @@ struct AnalyticsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("跨午夜自动按自然日切分")
+                Text("支持添加主屏幕黑白点阵热力图小组件")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -360,6 +450,70 @@ struct AnalyticsView: View {
         .padding(14)
         .flowFlatCard(cornerRadius: 14)
     }
+
+    private var sessionHistoryEntryCard: some View {
+        Button {
+            showingSessionHistorySheet = true
+        } label: {
+            HStack(spacing: 12) {
+                FlowSettingsRowIcon("clock.arrow.circlepath")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("管理与修订历史专注流水")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("支持补录遗漏会话、修改复盘笔记与分类，或删除误触记录")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(store.sessions.count) 条")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .flowFlatCard(cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AnalyticsModernToolbarModifier: ViewModifier {
+    let onOpenHistory: () -> Void
+    let onOpenExport: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onOpenHistory) {
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                    .accessibilityLabel("管理历史专注流水")
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onOpenExport) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("导出周报 PDF、海报与统计表")
+                }
+            }
+        } else {
+            content.toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(action: onOpenHistory) {
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                    Button(action: onOpenExport) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                }
+            }
+        }
+    }
 }
 
 private struct KPICard: View {
@@ -380,6 +534,251 @@ private struct KPICard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .flowFlatCard(cornerRadius: 14)
+    }
+}
+
+// MARK: - v0.6.0 Historical Focus Session Manager & Editor
+
+struct SessionHistoryManagerSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var searchQuery: String = ""
+    @State private var editingSession: FocusSession?
+    @State private var showingManualEntry = false
+
+    private var filteredSessions: [FocusSession] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return store.sessions }
+        return store.sessions.filter {
+            $0.taskTitleSnapshot.lowercased().contains(q)
+                || $0.categorySnapshot.lowercased().contains(q)
+                || $0.reflectionNote.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        showingManualEntry = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            FlowSettingsRowIcon("clock.badge.checkmark")
+                            Text("手动补录遗漏的专注会话")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+
+                Section("全部历史专注记录（\(filteredSessions.count) 条）") {
+                    if filteredSessions.isEmpty {
+                        Text("暂无匹配的专注流水")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(filteredSessions) { session in
+                            let mins = max(1, Int(round(Double(session.durationSeconds) / 60.0)))
+                            Button {
+                                editingSession = session
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(session.taskTitleSnapshot)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if session.isManualEntry {
+                                            Text("补录")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1.5)
+                                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                        }
+                                        Spacer()
+                                        Text("\(mins) 分钟")
+                                            .font(.subheadline.monospacedDigit().weight(.bold))
+                                            .foregroundStyle(.primary)
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Text(session.categorySnapshot)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        Text("·")
+                                            .foregroundStyle(.tertiary)
+                                        Text(session.startedAt.formatted(date: .numeric, time: .shortened))
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        if let rating = session.focusRating {
+                                            Text("· " + String(repeating: "★", count: rating))
+                                                .font(.caption2)
+                                                .foregroundStyle(.primary)
+                                        }
+                                    }
+
+                                    if !session.reflectionNote.isEmpty {
+                                        Text(session.reflectionNote)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    store.deleteFocusSession(session.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                Button {
+                                    editingSession = session
+                                } label: {
+                                    Label("修订", systemImage: "pencil")
+                                }
+                                .tint(.gray)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .searchable(text: $searchQuery, prompt: "搜索标题、分类或复盘笔记")
+            .navigationTitle("专注流水管理")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .sheet(item: $editingSession) { session in
+                HistoricalSessionEditorSheet(session: session)
+            }
+            .sheet(isPresented: $showingManualEntry) {
+                ManualFocusSessionEntrySheet()
+            }
+        }
+    }
+}
+
+private struct HistoricalSessionEditorSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let session: FocusSession
+
+    @State private var selectedTaskId: UUID? = nil
+    @State private var title: String = ""
+    @State private var category: String = "核心专注"
+    @State private var rating: Int = 5
+    @State private var hasRating: Bool = true
+    @State private var note: String = ""
+
+    init(session: FocusSession) {
+        self.session = session
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("归属待办与分类") {
+                    Picker("关联待办", selection: $selectedTaskId) {
+                        Text("自定义标题（不关联具体待办）").tag(UUID?.none)
+                        ForEach(store.tasks) { task in
+                            Text(task.title).tag(UUID?.some(task.id))
+                        }
+                    }
+                    .onChange(of: selectedTaskId) { _, newId in
+                        if let tid = newId, let matched = store.tasks.first(where: { $0.id == tid }) {
+                            title = matched.title
+                            category = matched.category
+                        }
+                    }
+
+                    if selectedTaskId == nil {
+                        TextField("记录标题", text: $title)
+                        Picker("分类", selection: $category) {
+                            ForEach(store.categories, id: \.self) { cat in
+                                Text(cat).tag(cat)
+                            }
+                        }
+                    }
+                }
+
+                Section("星级评价与复盘笔记") {
+                    Toggle("包含心流质量评分", isOn: $hasRating)
+                    if hasRating {
+                        HStack(spacing: 12) {
+                            ForEach(1...5, id: \.self) { star in
+                                Button {
+                                    rating = star
+                                    store.triggerSelectionHaptic()
+                                } label: {
+                                    Image(systemName: star <= rating ? "star.fill" : "star")
+                                        .font(.title3)
+                                        .foregroundStyle(star <= rating ? Color.primary : Color.secondary.opacity(0.4))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer()
+                            Text("\(rating) / 5")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    TextField("复盘笔记…", text: $note, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        store.deleteFocusSession(session.id)
+                        dismiss()
+                    } label: {
+                        Text("删除此条专注流水")
+                    }
+                }
+            }
+            .navigationTitle("修订专注流水")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let task = selectedTaskId.flatMap { tid in store.tasks.first(where: { $0.id == tid }) }
+                        store.updateHistoricalSession(
+                            sessionId: session.id,
+                            title: title,
+                            category: category,
+                            rating: hasRating ? rating : nil,
+                            note: note,
+                            attributedTask: task
+                        )
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                selectedTaskId = session.taskId
+                title = session.taskTitleSnapshot
+                category = session.categorySnapshot
+                if let r = session.focusRating {
+                    hasRating = true
+                    rating = r
+                } else {
+                    hasRating = false
+                    rating = 5
+                }
+                note = session.reflectionNote
+            }
+        }
     }
 }
 
@@ -567,7 +966,7 @@ private struct FocusReportPosterCard: View {
                 }
             }
 
-            Text("Flow v0.5 · Apple Native SwiftUI Monochrome Flat Edition")
+            Text("Flow v0.6 · Apple Native SwiftUI Monochrome Flat Edition")
                 .font(.caption2)
                 .foregroundStyle(Color.white.opacity(0.45))
                 .padding(.top, 4)

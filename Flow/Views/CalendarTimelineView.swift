@@ -9,6 +9,11 @@ private enum CalendarDisplayStyle: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private struct PrefilledSlotRequest: Identifiable {
+    let id = UUID()
+    let startAt: Date
+}
+
 struct CalendarTimelineView: View {
     @Environment(FlowStore.self) private var store
 
@@ -18,6 +23,7 @@ struct CalendarTimelineView: View {
     @State private var showFullMonthGrid: Bool = false
     @State private var isAlmanacExpanded: Bool = false
     @State private var showingNewBlockSheet = false
+    @State private var prefilledSlotRequest: PrefilledSlotRequest?
     @State private var showingPickTaskSheet = false
     @State private var editingBlock: TimeBlock?
     @State private var statusBanner: String?
@@ -175,10 +181,13 @@ struct CalendarTimelineView: View {
                 store.refreshSystemCalendarEvents(for: newDay)
             }
             .sheet(isPresented: $showingNewBlockSheet) {
-                TimeBlockEditorSheet(defaultDate: selectedDate, existingBlock: nil)
+                TimeBlockEditorSheet(defaultDate: selectedDate, initialStartAt: nil, existingBlock: nil)
+            }
+            .sheet(item: $prefilledSlotRequest) { req in
+                TimeBlockEditorSheet(defaultDate: selectedDate, initialStartAt: req.startAt, existingBlock: nil)
             }
             .sheet(item: $editingBlock) { block in
-                TimeBlockEditorSheet(defaultDate: selectedDate, existingBlock: block)
+                TimeBlockEditorSheet(defaultDate: selectedDate, initialStartAt: nil, existingBlock: block)
             }
             .sheet(isPresented: $showingPickTaskSheet) {
                 ScheduleFromTodoSheet(targetDate: selectedDate)
@@ -195,16 +204,32 @@ struct CalendarTimelineView: View {
         }
     }
 
-    // MARK: - Gesture-Interactive 24h Day Timeline (Pure Flat TimeBlock Cards)
+    // MARK: - Gesture-Interactive 24h Day Timeline (Tap Empty Hour to Create + Real-Time Conflict Outline)
 
     private var native24HourTimeline: some View {
-        ScrollViewReader { proxy in
+        let overdueCount = store.overdueIncompleteTasks.count
+        let isTodaySelected = Calendar.current.isDateInToday(selectedDate)
+
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    if isTodaySelected && overdueCount > 0 {
+                        overdueCalendarRolloverStrip(count: overdueCount)
+                            .padding(.horizontal, 16)
+                    }
+
                     TipView(syncTip)
                         .padding(.horizontal, 16)
 
                     allDaySystemEventsStrip
+
+                    HStack {
+                        Text("轻点空白整点可直接新建排期 · 长按拖拽时间块调整")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 18)
 
                     ZStack(alignment: .topLeading) {
                         hourGridBackground
@@ -215,8 +240,22 @@ struct CalendarTimelineView: View {
                             DraggableTimelineBlockView(
                                 block: block,
                                 hourHeight: hourHeight,
+                                conflictChecker: { candidateStart, candidateEnd in
+                                    store.conflictTitle(
+                                        startAt: candidateStart,
+                                        endAt: candidateEnd,
+                                        excludingBlockId: block.id
+                                    )
+                                },
                                 onCommitUpdatedBlock: { updated in
                                     store.updateTimeBlock(updated)
+                                    if let cTitle = store.conflictTitle(
+                                        startAt: updated.startAt,
+                                        endAt: updated.endAt,
+                                        excludingBlockId: updated.id
+                                    ) {
+                                        flashBanner("提醒：与「\(cTitle)」存在时段重叠")
+                                    }
                                 },
                                 onHapticSnap: {
                                     store.triggerSelectionHaptic()
@@ -241,7 +280,7 @@ struct CalendarTimelineView: View {
                         }
 
                         // Leaf-only 60s TimelineView for current-time red indicator
-                        if Calendar.current.isDateInToday(selectedDate) {
+                        if isTodaySelected {
                             TimelineView(.periodic(from: .now, by: 60.0)) { context in
                                 let nowY = yPosition(for: context.date)
                                 HStack(spacing: 0) {
@@ -258,7 +297,7 @@ struct CalendarTimelineView: View {
                             }
                         }
                     }
-                    .padding(.top, 10)
+                    .padding(.top, 6)
                     .padding(.bottom, 40)
                 }
                 .padding(.top, 6)
@@ -287,6 +326,30 @@ struct CalendarTimelineView: View {
         }
     }
 
+    private func overdueCalendarRolloverStrip(count: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.uturn.forward.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            Text("有 \(count) 项逾期未完待办")
+                .font(.caption.weight(.semibold))
+            Spacer()
+            Button {
+                let res = store.rolloverOverdueTasksToToday(autoScheduleIntoFreeSlots: true)
+                flashBanner("已顺延 \(res.rolledCount) 项待办并智能排入 \(res.scheduledCount) 个空闲时段")
+            } label: {
+                Text("顺延并排入今日")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+            }
+            .flowFlatPrimaryButton(cornerRadius: 8)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .flowFlatCard(cornerRadius: 12)
+    }
+
     @ViewBuilder
     private var allDaySystemEventsStrip: some View {
         let allDayEvents = store.systemCalendarEvents.filter { $0.isAllDay }
@@ -307,7 +370,8 @@ struct CalendarTimelineView: View {
     }
 
     private var hourGridBackground: some View {
-        VStack(spacing: 0) {
+        let cal = Calendar.current
+        return VStack(spacing: 0) {
             ForEach(0..<24, id: \.self) { hour in
                 HStack(alignment: .top, spacing: 10) {
                     Text(String(format: "%02d:00", hour))
@@ -319,6 +383,14 @@ struct CalendarTimelineView: View {
                     VStack(spacing: 0) {
                         Divider()
                         Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let slotStart = cal.date(bySettingHour: hour, minute: 0, second: 0, of: selectedDate) {
+                            store.triggerSelectionHaptic()
+                            prefilledSlotRequest = PrefilledSlotRequest(startAt: slotStart)
+                        }
                     }
                 }
                 .frame(height: hourHeight)
@@ -395,7 +467,7 @@ struct CalendarTimelineView: View {
                             .foregroundStyle(.secondary)
 
                         if blocks.isEmpty && store.systemCalendarEvents.isEmpty {
-                            EmptyColumnPlaceholder(text: "当日暂无排期\n可点击右上角魔棒一键智能排期")
+                            EmptyColumnPlaceholder(text: "当日暂无排期\n可切回 24h 时间轴轻点整点排入")
                         } else {
                             ForEach(store.systemCalendarEvents) { ev in
                                 VStack(alignment: .leading, spacing: 3) {
@@ -430,7 +502,7 @@ struct CalendarTimelineView: View {
                             .foregroundStyle(.secondary)
 
                         if sessions.isEmpty {
-                            EmptyColumnPlaceholder(text: "暂无专注流水\n完成番茄钟后自动记录")
+                            EmptyColumnPlaceholder(text: "暂无专注流水\n完成番茄钟或补录后自动记录")
                         } else {
                             ForEach(sessions) { session in
                                 ActualSessionCompactCard(session: session)
@@ -479,7 +551,7 @@ private struct FlatCulturalCalendarGridView: View {
     private var weekStripDays: [Date] {
         let cal = Calendar.current
         let anchor = cal.startOfDay(for: selectedDate)
-        let wd = cal.component(.weekday, from: anchor) // 1 = Sun, 2 = Mon ... 7 = Sat
+        let wd = cal.component(.weekday, from: anchor)
         let offsetFromMonday = (wd + 5) % 7
         let monday = cal.date(byAdding: .day, value: -offsetFromMonday, to: anchor) ?? anchor
         return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: monday) }
@@ -1007,10 +1079,11 @@ private func timeRangeString(start: Date, end: Date) -> String {
     return "\(f.string(from: start))–\(f.string(from: end))"
 }
 
-/// High-performance 120fps draggable & resizable timeline card using pure flat surface styling.
+/// High-performance 120fps draggable & resizable timeline card using pure flat surface styling + real-time overlap outline.
 private struct DraggableTimelineBlockView: View {
     let block: TimeBlock
     let hourHeight: CGFloat
+    let conflictChecker: (Date, Date) -> String?
     let onCommitUpdatedBlock: (TimeBlock) -> Void
     let onHapticSnap: () -> Void
     let onEdit: () -> Void
@@ -1031,6 +1104,10 @@ private struct DraggableTimelineBlockView: View {
         return max(previewStart.addingTimeInterval(15 * 60), rawEnd)
     }
 
+    private var activeConflictTitle: String? {
+        conflictChecker(previewStart, previewEnd)
+    }
+
     private var yOffset: CGFloat {
         let cal = Calendar.current
         let hr = CGFloat(cal.component(.hour, from: previewStart))
@@ -1044,10 +1121,13 @@ private struct DraggableTimelineBlockView: View {
     }
 
     var body: some View {
+        let conflict = activeConflictTitle
+        let hasConflict = (conflict != nil)
+
         ZStack(alignment: .bottom) {
             HStack(spacing: 10) {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.primary)
+                    .fill(hasConflict ? FlowTheme.coral : Color.primary)
                     .frame(width: 3.5)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -1055,17 +1135,31 @@ private struct DraggableTimelineBlockView: View {
                         Text(block.title)
                             .font(.footnote.weight(.semibold))
                             .lineLimit(1)
-                        if block.syncedCalendarEventIdentifier != nil {
+                        if hasConflict {
+                            Text("冲突")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(FlowTheme.coral)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(FlowTheme.coral.opacity(0.14), in: Capsule())
+                        } else if block.syncedCalendarEventIdentifier != nil {
                             Image(systemName: "checkmark.icloud")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     if cardHeight >= 44 || isInteracting {
-                        Text("\(timeRangeString(start: previewStart, end: previewEnd)) · \(block.category)")
-                            .font(.caption2.monospacedDigit().weight(isInteracting ? .bold : .regular))
-                            .foregroundStyle(isInteracting ? .primary : .secondary)
-                            .lineLimit(1)
+                        if let cTitle = conflict, isInteracting {
+                            Text("\(timeRangeString(start: previewStart, end: previewEnd)) · 与「\(cTitle)」重叠")
+                                .font(.caption2.monospacedDigit().weight(.bold))
+                                .foregroundStyle(FlowTheme.coral)
+                                .lineLimit(1)
+                        } else {
+                            Text("\(timeRangeString(start: previewStart, end: previewEnd)) · \(block.category)")
+                                .font(.caption2.monospacedDigit().weight(isInteracting ? .bold : .regular))
+                                .foregroundStyle(isInteracting ? .primary : .secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
@@ -1084,7 +1178,15 @@ private struct DraggableTimelineBlockView: View {
             .flowFlatCard(cornerRadius: 11, hasBorder: false)
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isInteracting ? 0.36 : 0.08), lineWidth: isInteracting ? 1.3 : 0.6)
+                    .strokeBorder(
+                        hasConflict
+                            ? FlowTheme.coral.opacity(0.85)
+                            : Color.primary.opacity(isInteracting ? 0.36 : 0.08),
+                        style: StrokeStyle(
+                            lineWidth: (hasConflict || isInteracting) ? 1.3 : 0.6,
+                            dash: hasConflict ? [5, 3] : []
+                        )
+                    )
             )
             .onTapGesture(perform: onEdit)
             .gesture(
@@ -1105,7 +1207,7 @@ private struct DraggableTimelineBlockView: View {
 
             // Bottom Resize Handle (15-min duration snap)
             Capsule()
-                .fill(Color.primary.opacity(0.22))
+                .fill((hasConflict ? FlowTheme.coral : Color.primary).opacity(0.24))
                 .frame(width: 28, height: 4)
                 .padding(.bottom, 3)
                 .contentShape(Rectangle().inset(by: -10))
@@ -1254,7 +1356,7 @@ private struct ActualSessionCompactCard: View {
                         .font(.caption2)
                         .foregroundStyle(.primary)
                 } else {
-                    Text(session.status == .completed ? "完成" : "中断")
+                    Text(session.isManualEntry ? "补录" : (session.status == .completed ? "完成" : "中断"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -1329,15 +1431,26 @@ struct TimeBlockEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let defaultDate: Date
+    let initialStartAt: Date?
     let existingBlock: TimeBlock?
 
     @State private var title: String = ""
-    @State private var selectedTaskId: UUID?
+    @State private var selectedTaskId: UUID? = nil
     @State private var category: String = "核心专注"
     @State private var startAt: Date = Date()
     @State private var endAt: Date = Date().addingTimeInterval(50 * 60)
     @State private var notes: String = ""
     @State private var writeToAppleCalendar: Bool = false
+
+    init(defaultDate: Date, initialStartAt: Date? = nil, existingBlock: TimeBlock?) {
+        self.defaultDate = defaultDate
+        self.initialStartAt = initialStartAt
+        self.existingBlock = existingBlock
+    }
+
+    private var previewConflict: String? {
+        store.conflictTitle(startAt: startAt, endAt: endAt, excludingBlockId: existingBlock?.id)
+    }
 
     var body: some View {
         NavigationStack {
@@ -1353,11 +1466,13 @@ struct TimeBlockEditorSheet: View {
                         if let id = newId, let matched = store.tasks.first(where: { $0.id == id }) {
                             title = matched.title
                             category = matched.category
+                            let estMins = max(25, matched.estimatedPomodoros * store.preferences.focusMinutes)
+                            endAt = startAt.addingTimeInterval(TimeInterval(min(150, estMins) * 60))
                         }
                     }
                 }
 
-                Section("时间块内容") {
+                Section {
                     TextField("标题", text: $title)
                     Picker("分类", selection: $category) {
                         ForEach(store.categories, id: \.self) { cat in
@@ -1365,8 +1480,19 @@ struct TimeBlockEditorSheet: View {
                         }
                     }
                     DatePicker("开始", selection: $startAt, displayedComponents: [.date, .hourAndMinute])
+                        .onChange(of: startAt) { oldVal, newVal in
+                            let prevDur = max(15 * 60, endAt.timeIntervalSince(oldVal))
+                            endAt = newVal.addingTimeInterval(prevDur)
+                        }
                     DatePicker("结束", selection: $endAt, in: startAt.addingTimeInterval(15 * 60)..., displayedComponents: [.date, .hourAndMinute])
                     TextField("备注", text: $notes)
+                } header: {
+                    Text("时间块内容")
+                } footer: {
+                    if let cTitle = previewConflict {
+                        Text("提示：当前时段与「\(cTitle)」重叠，保存后将在时间轴以虚线红框提示。")
+                            .foregroundStyle(FlowTheme.coral)
+                    }
                 }
 
                 Section("苹果系统日历同步") {
@@ -1408,11 +1534,17 @@ struct TimeBlockEditorSheet: View {
                     endAt = b.endAt
                     notes = b.notes
                     writeToAppleCalendar = (b.syncedCalendarEventIdentifier != nil)
+                } else if let prefilled = initialStartAt {
+                    startAt = prefilled
+                    endAt = prefilled.addingTimeInterval(TimeInterval(max(25, store.preferences.focusMinutes) * 60))
+                    category = store.categories.first ?? "核心专注"
+                    writeToAppleCalendar = store.preferences.autoWriteBlocksToSystemCalendar
                 } else {
                     let cal = Calendar.current
                     let start = cal.date(bySettingHour: 9, minute: 0, second: 0, of: defaultDate) ?? defaultDate
                     startAt = start
                     endAt = start.addingTimeInterval(50 * 60)
+                    category = store.categories.first ?? "核心专注"
                     writeToAppleCalendar = store.preferences.autoWriteBlocksToSystemCalendar
                 }
             }

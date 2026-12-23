@@ -30,7 +30,7 @@ env:
 
 jobs:
   build-ipa:
-    name: Build Unsigned Flow.ipa (v0.5 Unified Settings & Achievement Badges Edition)
+    name: Build Unsigned Flow.ipa (v0.6 Seamless Flow, Micro-Habits & Heatmap Widget Edition)
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
@@ -52,7 +52,7 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Verify Core Models, Achievement Badges, Cultural Almanac, NLP & Analytics Tests
+      - name: Verify Core Models, 16 Achievement Badges, Micro-Habits, Cultural Almanac & Analytics Tests
         run: |
           swiftc \
             Flow/Core/Models.swift \
@@ -149,18 +149,18 @@ jobs:
           path: Flow.ipa
           if-no-files-found: error
 
-      - name: Publish Flow.ipa (v0.5.0) to GitHub Releases
+      - name: Publish Flow.ipa (v0.6.0) to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
-            TAG_NAME="v0.5.0"
+            TAG_NAME="v0.6.0"
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" Flow.ipa --clobber
           else
             gh release create "$TAG_NAME" Flow.ipa \
-              --title "Flow ${TAG_NAME} — Unified Settings Hierarchy & Monochrome Achievement Badges Edition" \
-              --notes "Flow v0.5.0 “我的”页面深度规整与心流成就徽章系统升级：1) 参照 iOS 原生“设置”重构二级收纳架构，全站所有一级/二级设置项 100% 统一配备 28x28pt 黑白圆角图标底座，首页精简为通行证段位卡、徽章馆预览卡与 6 大清爽二级设置页；2) 全新 12 枚黑白极简扁平成就徽章系统（涵盖时长里程碑、自律连击、极客时刻、规划掌控四大系列，支持历史数据自动回溯点亮、实时解锁顶部贺卡横幅、一键佩戴为通行证头像勋章与高清黑白勋章墙海报分享）；3) 新增连续打卡“节律休整护盾（Streak Freeze）”，自动保护单日未打卡不断签；4) 新增三档专注场景预设速切（经典番茄 25/5、深度研学 50/10、长时冲刺 90/15）与自定义分类重命名/排序/清理管理器。"
+              --title "Flow ${TAG_NAME} — Seamless Focus, Micro-Habits, Direct Timeline & Heatmap Widget Edition" \
+              --notes "Flow v0.6.0 四大核心模块全面升级：1) 专注引擎与锁屏免解锁直控：支持番茄进行中一键 +5m 心流续杯、忘记开计时手动补录专注流水、白噪音 0.8s 柔和淡入淡出与休息自动静音、严格深潜防误触保护，以及锁屏实时活动与灵动岛直接点击暂停/继续/完成；2) 24h 日历直觉排期与逾期顺延：支持轻点空白整点直接建块、拖拽缩放实时检测日程重叠并虚线红框提示，以及往日逾期事项一键顺延并智能排入今日空闲时段；3) 极简日常微习惯轨与子步骤任务模板：待办顶部支持专注分类满时长自动打卡的日常微习惯栏（可自由开关隐藏）与多子步骤任务模板一键套用；4) 交互式统计与桌面热力图小组件：12 周热力图支持点击单日回溯明细、历史专注流水支持全文检索/修订/删除，新增主屏幕黑白 5 级点阵专注热力图小组件（小号 7 周 / 中号 15 周），心流成就勋章扩充至 16 枚（Schema v6 无损平滑升级）。"
           fi

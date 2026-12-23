@@ -11,6 +11,7 @@ public struct FlowFocusAttributes: ActivityAttributes {
         public var endDate: Date
         public var countsDown: Bool
         public var isPaused: Bool
+        public var isBreakPhase: Bool
         public var pausedRemainingSeconds: Int
         public var cycleIndex: Int
         public var totalCycles: Int
@@ -23,6 +24,7 @@ public struct FlowFocusAttributes: ActivityAttributes {
             endDate: Date,
             countsDown: Bool,
             isPaused: Bool = false,
+            isBreakPhase: Bool = false,
             pausedRemainingSeconds: Int = 0,
             cycleIndex: Int = 1,
             totalCycles: Int = 4
@@ -34,6 +36,7 @@ public struct FlowFocusAttributes: ActivityAttributes {
             self.endDate = endDate
             self.countsDown = countsDown
             self.isPaused = isPaused
+            self.isBreakPhase = isBreakPhase
             self.pausedRemainingSeconds = pausedRemainingSeconds
             self.cycleIndex = cycleIndex
             self.totalCycles = totalCycles
@@ -48,8 +51,14 @@ public struct FlowFocusAttributes: ActivityAttributes {
 }
 #endif
 
+public enum LiveActivityRemoteCommand: String, Codable, Sendable {
+    case togglePauseResume
+    case completeCurrentPhase
+}
+
 public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
-    public static let storageKey = "com.anymoice.flow.widget.summary.v4"
+    public static let storageKey = "com.anymoice.flow.widget.summary.v5"
+    public static let v4LegacyStorageKey = "com.anymoice.flow.widget.summary.v4"
     public static let v3LegacyStorageKey = "com.anymoice.flow.widget.summary.v3"
     public static let legacyStorageKey = "com.anymoice.flow.widget.summary.v2"
     public static let appGroupSuiteName = "group.com.anymoice.flow"
@@ -68,6 +77,10 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
     public var milestoneTargetDateText: String?
     public var todayCulturalSubtitle: String?
     public var todayStatutoryBadge: String?
+    // v0.6.0 Monochrome Heatmap Widget Data (Up to 105 days = 15 weeks x 7 days, levels 0...4)
+    public var streakDays: Int
+    public var activeDaysInWindow: Int
+    public var recentHeatmapLevels: [Int]
     public var updatedAt: Date
 
     public init(
@@ -85,6 +98,9 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
         milestoneTargetDateText: String? = nil,
         todayCulturalSubtitle: String? = nil,
         todayStatutoryBadge: String? = nil,
+        streakDays: Int = 0,
+        activeDaysInWindow: Int = 0,
+        recentHeatmapLevels: [Int] = Array(repeating: 0, count: 105),
         updatedAt: Date = Date()
     ) {
         self.todayFocusMinutes = todayFocusMinutes
@@ -101,7 +117,40 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
         self.milestoneTargetDateText = milestoneTargetDateText
         self.todayCulturalSubtitle = todayCulturalSubtitle
         self.todayStatutoryBadge = todayStatutoryBadge
+        self.streakDays = max(0, streakDays)
+        self.activeDaysInWindow = max(0, activeDaysInWindow)
+        self.recentHeatmapLevels = recentHeatmapLevels
         self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case todayFocusMinutes, dailyGoalMinutes, pendingTasksCount, completedTasksToday
+        case topTaskId, topTaskTitle, nextTaskTitle, isFocusing, activePhaseTitle
+        case milestoneTitle, milestoneDaysRemaining, milestoneTargetDateText
+        case todayCulturalSubtitle, todayStatutoryBadge
+        case streakDays, activeDaysInWindow, recentHeatmapLevels, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        todayFocusMinutes = try c.decodeIfPresent(Int.self, forKey: .todayFocusMinutes) ?? 0
+        dailyGoalMinutes = max(15, try c.decodeIfPresent(Int.self, forKey: .dailyGoalMinutes) ?? 150)
+        pendingTasksCount = try c.decodeIfPresent(Int.self, forKey: .pendingTasksCount) ?? 0
+        completedTasksToday = try c.decodeIfPresent(Int.self, forKey: .completedTasksToday) ?? 0
+        topTaskId = try c.decodeIfPresent(UUID.self, forKey: .topTaskId)
+        topTaskTitle = try c.decodeIfPresent(String.self, forKey: .topTaskTitle) ?? "开启今日第一轮心流"
+        nextTaskTitle = try c.decodeIfPresent(String.self, forKey: .nextTaskTitle)
+        isFocusing = try c.decodeIfPresent(Bool.self, forKey: .isFocusing) ?? false
+        activePhaseTitle = try c.decodeIfPresent(String.self, forKey: .activePhaseTitle) ?? "准备专注"
+        milestoneTitle = try c.decodeIfPresent(String.self, forKey: .milestoneTitle)
+        milestoneDaysRemaining = try c.decodeIfPresent(Int.self, forKey: .milestoneDaysRemaining)
+        milestoneTargetDateText = try c.decodeIfPresent(String.self, forKey: .milestoneTargetDateText)
+        todayCulturalSubtitle = try c.decodeIfPresent(String.self, forKey: .todayCulturalSubtitle)
+        todayStatutoryBadge = try c.decodeIfPresent(String.self, forKey: .todayStatutoryBadge)
+        streakDays = try c.decodeIfPresent(Int.self, forKey: .streakDays) ?? 0
+        activeDaysInWindow = try c.decodeIfPresent(Int.self, forKey: .activeDaysInWindow) ?? 0
+        recentHeatmapLevels = try c.decodeIfPresent([Int].self, forKey: .recentHeatmapLevels) ?? Array(repeating: 0, count: 105)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 
     private static var sharedDefaults: UserDefaults {
@@ -110,7 +159,7 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
 
     public static func load() -> FlowWidgetSummarySnapshot {
         let stores: [UserDefaults] = [sharedDefaults, .standard]
-        let keys = [storageKey, v3LegacyStorageKey, legacyStorageKey]
+        let keys = [storageKey, v4LegacyStorageKey, v3LegacyStorageKey, legacyStorageKey]
         for store in stores {
             for key in keys {
                 if let data = store.data(forKey: key),
@@ -134,6 +183,7 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
 public enum FlowWidgetActionBridge {
     public static let completedTaskIdsKey = "com.anymoice.flow.widget.completedTaskIds"
     public static let toggleFocusRequestedKey = "com.anymoice.flow.widget.toggleFocusRequested"
+    public static let liveActivityCommandKey = "com.anymoice.flow.widget.liveActivityCommand"
 
     private static var store: UserDefaults {
         UserDefaults(suiteName: FlowWidgetSummarySnapshot.appGroupSuiteName) ?? .standard
@@ -172,5 +222,21 @@ public enum FlowWidgetActionBridge {
             UserDefaults.standard.removeObject(forKey: toggleFocusRequestedKey)
         }
         return flag
+    }
+
+    public static func enqueueLiveActivityCommand(_ command: LiveActivityRemoteCommand) {
+        store.set(command.rawValue, forKey: liveActivityCommandKey)
+        UserDefaults.standard.set(command.rawValue, forKey: liveActivityCommandKey)
+    }
+
+    public static func consumeLiveActivityCommand() -> LiveActivityRemoteCommand? {
+        let raw = store.string(forKey: liveActivityCommandKey)
+            ?? UserDefaults.standard.string(forKey: liveActivityCommandKey)
+        if raw != nil {
+            store.removeObject(forKey: liveActivityCommandKey)
+            UserDefaults.standard.removeObject(forKey: liveActivityCommandKey)
+        }
+        guard let raw else { return nil }
+        return LiveActivityRemoteCommand(rawValue: raw)
     }
 }

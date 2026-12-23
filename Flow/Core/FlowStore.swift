@@ -69,6 +69,8 @@ public final class FlowStore {
     public var sessions: [FocusSession] = []
     public var milestones: [CountdownMilestone] = []
     public var scratchpadEntries: [ScratchpadEntry] = []
+    public var microHabits: [MicroHabitItem] = []
+    public var taskTemplates: [TaskTemplateItem] = []
     public var systemCalendarEvents: [SystemCalendarEventSummary] = []
     public var preferences: TimerPreferences = TimerPreferences()
     public var activeTimer: ActiveTimerSnapshot = ActiveTimerSnapshot()
@@ -80,10 +82,12 @@ public final class FlowStore {
     public private(set) var cachedTodayFocusMinutes: Int = 0
     public private(set) var cachedTotalFocusMinutes: Int = 0
     public private(set) var cachedPeakStartHour: Int?
+    public private(set) var cachedTodayMinutesByCategory: [String: Int] = [:]
     public private(set) var badgeStatuses: [BadgeProgressStatus] = []
     public private(set) var streakFreezeStatus: StreakFreezeSnapshot = .empty
     public private(set) var currentFocusRankTitle: String = "Lv.1 初心起航"
     private var cachedPomodorosByTask: [UUID: Int] = [:]
+    private var cachedDaySecondsMap: [Date: Int] = [:]
 
     public var newlyUnlockedBadgeBanner: AchievementBadgeID?
     public var pendingReflectionSessionId: UUID?
@@ -102,8 +106,10 @@ public final class FlowStore {
     private let v3MetaStorageFileName = "flow_state_v3_meta.json"
     private let v4MetaStorageFileName = "flow_state_v4_meta.json"
     private let v5MetaStorageFileName = "flow_state_v5_meta.json"
+    private let v6MetaStorageFileName = "flow_state_v6_meta.json"
     private let appearanceStorageKey = "com.anymoice.flow.appearanceMode"
     private let notificationIdentifier = "com.anymoice.flow.timer.phaseEnd"
+    private let strictPullBackNotificationId = "com.anymoice.flow.timer.strictPullBack"
 
     public init() {
         self.swiftDataRepo = SwiftDataRepository()
@@ -135,6 +141,10 @@ public final class FlowStore {
 
     public var unlockedBadgesCount: Int {
         badgeStatuses.filter { $0.isUnlocked }.count
+    }
+
+    public var overdueIncompleteTasks: [TaskItem] {
+        SmartAutoScheduler.overdueTasks(in: tasks)
     }
 
     public var primaryPinnedMilestone: CountdownMilestone? {
@@ -172,7 +182,11 @@ public final class FlowStore {
         documentsDirectory.appendingPathComponent(v5MetaStorageFileName)
     }
 
-    // MARK: - Fast O(1) Derived Caches & Achievement Badge Evaluation
+    private var v6MetaStorageURL: URL {
+        documentsDirectory.appendingPathComponent(v6MetaStorageFileName)
+    }
+
+    // MARK: - Fast O(1) Derived Caches, Micro-Habit Auto Linkage & 16-Badge Evaluation
 
     private func rebuildFastLookupCaches(notifyNewUnlocks: Bool = true) {
         let cal = Calendar.current
@@ -181,6 +195,7 @@ public final class FlowStore {
         let valid = AnalyticsEngine.validSessions(from: sessions, minimumValidMinutes: preferences.minimumValidMinutes)
 
         var secondsByTask: [UUID: Int] = [:]
+        var todaySecondsByCategory: [String: Int] = [:]
         var todaySeconds = 0
 
         for session in valid {
@@ -191,7 +206,9 @@ public final class FlowStore {
             if effectiveEnd > todayStart {
                 let sliceStart = max(session.startedAt, todayStart)
                 if effectiveEnd > sliceStart {
-                    todaySeconds += Int(round(effectiveEnd.timeIntervalSince(sliceStart)))
+                    let delta = Int(round(effectiveEnd.timeIntervalSince(sliceStart)))
+                    todaySeconds += delta
+                    todaySecondsByCategory[session.categorySnapshot, default: 0] += delta
                 }
             }
         }
@@ -202,16 +219,34 @@ public final class FlowStore {
             pomoMap[tid] = Int(round(Double(sec) / Double(unitSec)))
         }
 
+        var minsByCat: [String: Int] = [:]
+        for (cat, sec) in todaySecondsByCategory {
+            minsByCat[cat] = Int(round(Double(sec) / 60.0))
+        }
+        cachedTodayMinutesByCategory = minsByCat
         cachedPomodorosByTask = pomoMap
         cachedTodayFocusMinutes = Int(round(Double(todaySeconds) / 60.0))
+
+        // Auto check-in any MicroHabit linked to a focus category once today's focus meets its target!
+        for idx in microHabits.indices {
+            if let linkedCat = microHabits[idx].linkedCategory, !linkedCat.isEmpty {
+                let earnedMins = minsByCat[linkedCat, default: 0]
+                if earnedMins >= microHabits[idx].targetFocusMinutes && !microHabits[idx].isCompleted(on: now, calendar: cal) {
+                    microHabits[idx].setCompleted(true, on: now, calendar: cal)
+                }
+            }
+        }
 
         let buckets = AnalyticsEngine.hourlyDistribution(sessions: valid, calendar: cal)
         cachedPeakStartHour = AnalyticsEngine.peakFocusStartHour(from: buckets)
 
         let daySeconds = AnalyticsEngine.dailySecondsMap(sessions: valid, calendar: cal)
+        cachedDaySecondsMap = daySeconds
+
         let eval = AchievementBadgeService.evaluateAll(
             tasks: tasks,
             validSessions: valid,
+            microHabits: microHabits,
             daySeconds: daySeconds,
             dailyGoalMinutes: preferences.dailyGoalMinutes,
             streakFreezeEnabled: preferences.streakFreezeEnabled,
@@ -259,7 +294,7 @@ public final class FlowStore {
         cachedPomodorosByTask[taskId, default: 0]
     }
 
-    // MARK: - System Integrations & Widget / Control Center / Shortcut Action Bridge
+    // MARK: - System Integrations & Widget / Control Center / Interactive Live Activity Bridge
 
     private func configureSystemIntegrations() {
         SystemIntegrationService.shared.registerInteractiveNotificationCategories()
@@ -324,6 +359,23 @@ public final class FlowStore {
             }
         }
 
+        if let liveCmd = FlowWidgetActionBridge.consumeLiveActivityCommand() {
+            switch liveCmd {
+            case .togglePauseResume:
+                if activeTimer.phase == .focusing || activeTimer.phase.isBreak {
+                    pauseTimer()
+                } else if activeTimer.phase == .paused {
+                    resumeTimer()
+                }
+            case .completeCurrentPhase:
+                if activeTimer.phase.isBreak || (activeTimer.phase == .paused && activeTimer.phaseBeforePause?.isBreak == true) {
+                    skipBreak()
+                } else if activeTimer.phase == .focusing || activeTimer.phase == .paused {
+                    finishOrStopActiveTimer(markCompleted: true)
+                }
+            }
+        }
+
         if FlowWidgetActionBridge.consumeFocusToggleRequest() {
             selectedTab = .timer
             switch activeTimer.phase {
@@ -349,6 +401,7 @@ public final class FlowStore {
     }
 
     public func handleSceneBecameActive() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [strictPullBackNotificationId])
         reconcileTimerWithWallClock(at: Date())
         scheduleExactPhaseDeadlineWakeup()
         consumePendingShortcutAndWidgetActions()
@@ -359,7 +412,22 @@ public final class FlowStore {
     }
 
     public func handleSceneEnteredBackground() {
+        if preferences.strictImmersionEnabled && activeTimer.phase == .focusing {
+            scheduleStrictImmersionPullBackReminder()
+        }
         flushPersistenceImmediately()
+    }
+
+    private func scheduleStrictImmersionPullBackReminder() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [strictPullBackNotificationId])
+        let content = UNMutableNotificationContent()
+        content.title = "严格深潜进行中 · \(currentBoundTaskTitle)"
+        content.body = "切回 Flow 继续保持心流，或点击锁屏实时活动直接管理专注。"
+        content.sound = nil
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 3.0, repeats: false)
+        let req = UNNotificationRequest(identifier: strictPullBackNotificationId, content: content, trigger: trigger)
+        center.add(req)
     }
 
     /// Zero-1Hz-polling timer wakeup: sleeps until the exact target timestamp only while a countdown is active.
@@ -382,14 +450,22 @@ public final class FlowStore {
         }
     }
 
-    // MARK: - Non-Blocking Debounced Persistence & SwiftData Migration (v5 -> v4 -> v3 -> v2 -> v1)
+    // MARK: - Non-Blocking Debounced Persistence & SwiftData Migration (v6 -> v5 -> v4 -> v3 -> v2 -> v1)
 
     private func loadFromSwiftDataOrMigrate() {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
         var loadedSnapshot: FlowDatabaseSnapshot?
-        for candidateURL in [v5MetaStorageURL, v4MetaStorageURL, v3MetaStorageURL, v2MetaStorageURL, legacyStorageURL] {
+        let candidates = [
+            v6MetaStorageURL,
+            v5MetaStorageURL,
+            v4MetaStorageURL,
+            v3MetaStorageURL,
+            v2MetaStorageURL,
+            legacyStorageURL
+        ]
+        for candidateURL in candidates {
             if FileManager.default.fileExists(atPath: candidateURL.path),
                let data = try? Data(contentsOf: candidateURL),
                let snap = try? decoder.decode(FlowDatabaseSnapshot.self, from: data) {
@@ -404,9 +480,21 @@ public final class FlowStore {
             self.activeTimer = snap.activeTimer
             self.milestones = snap.milestones
             self.scratchpadEntries = snap.scratchpadEntries
+            self.microHabits = snap.microHabits
+            self.taskTemplates = snap.taskTemplates
             self.categories = snap.categories.isEmpty
                 ? ["核心专注", "专业精读", "方案设计", "日常事务"]
                 : snap.categories
+
+            // One-time v6 starter habits & templates seed when upgrading from v1..v5
+            if snap.schemaVersion < 6 {
+                if self.microHabits.isEmpty {
+                    seedDefaultMicroHabits()
+                }
+                if self.taskTemplates.isEmpty {
+                    seedDefaultTaskTemplates()
+                }
+            }
         }
 
         if let repo = swiftDataRepo, repo.hasAnyRecords {
@@ -416,6 +504,10 @@ public final class FlowStore {
             self.sessions = records.sessions
             if self.milestones.isEmpty {
                 seedDefaultMilestone()
+            }
+            if loadedSnapshot == nil {
+                seedDefaultMicroHabits()
+                seedDefaultTaskTemplates()
             }
             refreshDerivedIntegrations()
             return
@@ -467,13 +559,15 @@ public final class FlowStore {
         swiftDataRepo?.syncAll(tasks: tasks, blocks: timeBlocks, sessions: sessions)
 
         let metaSnapshot = FlowDatabaseSnapshot(
-            schemaVersion: 5,
+            schemaVersion: 6,
             profile: profile,
             tasks: swiftDataRepo == nil ? tasks : [],
             timeBlocks: swiftDataRepo == nil ? timeBlocks : [],
             sessions: swiftDataRepo == nil ? sessions : [],
             milestones: milestones,
             scratchpadEntries: scratchpadEntries,
+            microHabits: microHabits,
+            taskTemplates: taskTemplates,
             preferences: preferences,
             activeTimer: activeTimer,
             categories: categories
@@ -481,7 +575,7 @@ public final class FlowStore {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(metaSnapshot) {
-            let targetURL = v5MetaStorageURL
+            let targetURL = v6MetaStorageURL
             Task.detached(priority: .utility) {
                 try? data.write(to: targetURL, options: [.atomic])
             }
@@ -516,6 +610,17 @@ public final class FlowStore {
         let culturalText = culturalParts.isEmpty ? nil : culturalParts.joined(separator: " · ")
         let statBadge = preferences.showChineseStatutoryHolidays ? todaySummary.statutoryStatus?.badgeText : nil
 
+        // Build 15-week (105-day) heatmap intensity array for Home Screen FlowHeatmapGridWidget
+        let cells105 = AnalyticsEngine.heatmapGrid(
+            sessions: [],
+            precomputedDaySeconds: cachedDaySecondsMap,
+            referenceDate: now,
+            daysCount: 105,
+            calendar: cal
+        )
+        let levels = cells105.map { $0.intensityLevel }
+        let activeCount = cells105.filter { $0.minutes > 0 }.count
+
         LiveActivityManager.shared.publishWidgetSummary(
             todayFocusMinutes: cachedTodayFocusMinutes,
             dailyGoalMinutes: preferences.dailyGoalMinutes,
@@ -528,7 +633,10 @@ public final class FlowStore {
             activePhaseTitle: activeTimer.phase.title,
             primaryMilestone: primaryPinnedMilestone,
             todayCulturalSubtitle: culturalText,
-            todayStatutoryBadge: statBadge
+            todayStatutoryBadge: statBadge,
+            streakDays: streakFreezeStatus.currentStreakDays,
+            activeDaysInWindow: activeCount,
+            recentHeatmapLevels: levels
         )
     }
 
@@ -536,13 +644,15 @@ public final class FlowStore {
 
     public func exportFullBackupData() -> Data {
         let full = FlowDatabaseSnapshot(
-            schemaVersion: 5,
+            schemaVersion: 6,
             profile: profile,
             tasks: tasks,
             timeBlocks: timeBlocks,
             sessions: sessions,
             milestones: milestones,
             scratchpadEntries: scratchpadEntries,
+            microHabits: microHabits,
+            taskTemplates: taskTemplates,
             preferences: preferences,
             activeTimer: activeTimer,
             categories: categories
@@ -565,6 +675,8 @@ public final class FlowStore {
             self.milestones = decoded.milestones
         }
         self.scratchpadEntries = decoded.scratchpadEntries
+        self.microHabits = decoded.microHabits
+        self.taskTemplates = decoded.taskTemplates
         self.preferences = decoded.preferences
         self.categories = decoded.categories.isEmpty ? categories : decoded.categories
         rebuildFastLookupCaches(notifyNewUnlocks: false)
@@ -659,6 +771,8 @@ public final class FlowStore {
         sessions = []
         milestones = []
         scratchpadEntries = []
+        microHabits = []
+        taskTemplates = []
         profile.unlockedBadgeTimestamps = [:]
         profile.equippedBadgeId = nil
         activeTimer = ActiveTimerSnapshot(
@@ -698,6 +812,68 @@ public final class FlowStore {
         }
     }
 
+    private func seedDefaultMicroHabits() {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let yesterdayKey = MicroHabitItem.dayKey(for: cal.date(byAdding: .day, value: -1, to: today) ?? today, calendar: cal)
+        let twoDaysAgoKey = MicroHabitItem.dayKey(for: cal.date(byAdding: .day, value: -2, to: today) ?? today, calendar: cal)
+
+        self.microHabits = [
+            MicroHabitItem(
+                title: "文献晨读 25m",
+                symbolName: "book.closed",
+                linkedCategory: "专业精读",
+                targetFocusMinutes: 25,
+                completedDayKeys: [twoDaysAgoKey, yesterdayKey]
+            ),
+            MicroHabitItem(
+                title: "核心攻坚 50m",
+                symbolName: "flame",
+                linkedCategory: "核心专注",
+                targetFocusMinutes: 50,
+                completedDayKeys: [yesterdayKey]
+            ),
+            MicroHabitItem(
+                title: "晚间日清复盘",
+                symbolName: "moon.stars",
+                linkedCategory: nil,
+                targetFocusMinutes: 15,
+                completedDayKeys: [twoDaysAgoKey, yesterdayKey]
+            )
+        ]
+    }
+
+    private func seedDefaultTaskTemplates() {
+        self.taskTemplates = [
+            TaskTemplateItem(
+                name: "阶段方案深化与校核",
+                category: "方案设计",
+                priority: .high,
+                isUrgent: false,
+                estimatedPomodoros: 3,
+                subtaskTitles: [
+                    "梳理场地边界与核心指标",
+                    "推敲空间结构与流线节点",
+                    "核对图纸表达与标注完整性"
+                ],
+                notes: "按标准三段式推进，单轮保持高专注"
+            ),
+            TaskTemplateItem(
+                name: "周度知识框架复盘",
+                category: "专业精读",
+                priority: .medium,
+                isUrgent: false,
+                estimatedPomodoros: 2,
+                subtaskTitles: [
+                    "汇总本周核心文献笔记",
+                    "提炼 3 个典型实践案例",
+                    "清理待办积压并排入下周节点"
+                ],
+                notes: "每周固定复盘闭环"
+            )
+        ]
+    }
+
     private func seedInitialDemoData() {
         let cal = Calendar.current
         let todayStart = cal.startOfDay(for: Date())
@@ -707,6 +883,8 @@ public final class FlowStore {
         }
 
         seedDefaultMilestone()
+        seedDefaultMicroHabits()
+        seedDefaultTaskTemplates()
 
         let t1 = TaskItem(
             title: "梳理核心章节知识框架与笔记",
@@ -909,6 +1087,12 @@ public final class FlowStore {
         for i in sessions.indices where sessions[i].categorySnapshot == oldName {
             sessions[i].categorySnapshot = trimmed
         }
+        for i in microHabits.indices where microHabits[i].linkedCategory == oldName {
+            microHabits[i].linkedCategory = trimmed
+        }
+        for i in taskTemplates.indices where taskTemplates[i].category == oldName {
+            taskTemplates[i].category = trimmed
+        }
         triggerLightHaptic()
         schedulePersistence(rebuildCaches: true)
     }
@@ -927,6 +1111,12 @@ public final class FlowStore {
         }
         for i in timeBlocks.indices where timeBlocks[i].category == target {
             timeBlocks[i].category = fallback
+        }
+        for i in microHabits.indices where microHabits[i].linkedCategory == target {
+            microHabits[i].linkedCategory = fallback
+        }
+        for i in taskTemplates.indices where taskTemplates[i].category == target {
+            taskTemplates[i].category = fallback
         }
         triggerLightHaptic()
         schedulePersistence(rebuildCaches: false)
@@ -948,6 +1138,125 @@ public final class FlowStore {
         preferences.showChineseAlmanac = enabled
         triggerSelectionHaptic()
         schedulePersistence(rebuildCaches: false)
+    }
+
+    // MARK: - v0.6.0 Daily Micro-Habits & Subtask Templates Operations
+
+    public func addMicroHabit(_ habit: MicroHabitItem) {
+        microHabits.append(habit)
+        triggerLightHaptic()
+        schedulePersistence(rebuildCaches: true)
+    }
+
+    public func toggleMicroHabitToday(_ habitId: UUID) {
+        guard let idx = microHabits.firstIndex(where: { $0.id == habitId }) else { return }
+        let now = Date()
+        let currentlyDone = microHabits[idx].isCompleted(on: now)
+        microHabits[idx].setCompleted(!currentlyDone, on: now)
+        if !currentlyDone {
+            triggerSuccessHaptic()
+        } else {
+            triggerLightHaptic()
+        }
+        schedulePersistence(rebuildCaches: true)
+    }
+
+    public func deleteMicroHabit(_ habitId: UUID) {
+        microHabits.removeAll { $0.id == habitId }
+        schedulePersistence(rebuildCaches: true)
+    }
+
+    public func addTaskTemplate(_ template: TaskTemplateItem) {
+        let trimmed = template.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var clean = template
+        clean.name = trimmed
+        taskTemplates.insert(clean, at: 0)
+        triggerSuccessHaptic()
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func saveTaskAsTemplate(from task: TaskItem, customName: String? = nil) {
+        let resolvedName = (customName ?? task.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolvedName.isEmpty else { return }
+        let tpl = TaskTemplateItem(
+            name: resolvedName,
+            category: task.category,
+            priority: task.priority,
+            isUrgent: task.isUrgent,
+            estimatedPomodoros: task.estimatedPomodoros,
+            subtaskTitles: task.subtasks.map { $0.title },
+            notes: task.notes
+        )
+        addTaskTemplate(tpl)
+    }
+
+    @discardableResult
+    public func instantiateTaskFromTemplate(_ template: TaskTemplateItem, scheduleToday: Bool = false) -> TaskItem {
+        let created = template.instantiateTask(dueDate: Date())
+        addTask(created, scheduleToday: scheduleToday)
+        triggerSuccessHaptic()
+        return created
+    }
+
+    public func deleteTaskTemplate(_ templateId: UUID) {
+        taskTemplates.removeAll { $0.id == templateId }
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    // MARK: - v0.6.0 Overdue Smart Rollover & Calendar Overlap Conflict Check
+
+    @discardableResult
+    public func rolloverOverdueTasksToToday(autoScheduleIntoFreeSlots: Bool) -> (rolledCount: Int, scheduledCount: Int) {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        var rolledIds: [UUID] = []
+
+        for idx in tasks.indices {
+            if tasks[idx].isOverdue(reference: todayStart, calendar: cal) {
+                tasks[idx].dueDate = todayStart
+                rolledIds.append(tasks[idx].id)
+            }
+        }
+
+        guard !rolledIds.isEmpty else { return (0, 0) }
+
+        var scheduledBlocksCount = 0
+        if autoScheduleIntoFreeSlots {
+            let rolledSet = Set(rolledIds)
+            let targetTasks = tasks.filter { rolledSet.contains($0.id) }
+            let generated = SmartAutoScheduler.buildSmartSchedule(
+                for: targetTasks,
+                on: todayStart,
+                existingBlocks: timeBlocks,
+                systemEvents: systemCalendarEvents,
+                focusMinutesPerPomodoro: preferences.focusMinutes,
+                preferredPeakHour: cachedPeakStartHour
+            )
+            if !generated.isEmpty {
+                timeBlocks.append(contentsOf: generated)
+                timeBlocks.sort { $0.startAt < $1.startAt }
+                scheduledBlocksCount = generated.count
+            }
+        }
+
+        triggerSuccessHaptic()
+        schedulePersistence(rebuildCaches: true)
+        return (rolledIds.count, scheduledBlocksCount)
+    }
+
+    public func conflictTitle(startAt: Date, endAt: Date, excludingBlockId: UUID? = nil) -> String? {
+        let cal = Calendar.current
+        let sameDayBlocks = timeBlocks.filter {
+            cal.isDate($0.startAt, inSameDayAs: startAt) || cal.isDate($0.endAt, inSameDayAs: startAt)
+        }
+        return SmartAutoScheduler.firstConflictTitle(
+            startAt: startAt,
+            endAt: endAt,
+            excludingBlockId: excludingBlockId,
+            existingBlocks: sameDayBlocks,
+            systemEvents: systemCalendarEvents
+        )
     }
 
     // MARK: - Task, Natural Language Capture, Statutory-Aware Recurrence & Quadrant Operations
@@ -1025,7 +1334,7 @@ public final class FlowStore {
             timeBlocks[i].title = updated.title
             timeBlocks[i].category = updated.category
         }
-        schedulePersistence(rebuildCaches: false)
+        schedulePersistence(rebuildCaches: true)
     }
 
     public func moveTaskToQuadrant(_ taskId: UUID, quadrant: EisenhowerQuadrant) {
@@ -1108,7 +1417,6 @@ public final class FlowStore {
         } else {
             triggerLightHaptic()
         }
-        // Rebuild caches so `inboxZero` completion achievement badge evaluates immediately!
         schedulePersistence(rebuildCaches: true)
     }
 
@@ -1311,7 +1619,7 @@ public final class FlowStore {
         return generated.count
     }
 
-    // MARK: - Anti-Drift Pomodoro + Live Activity + Ambient Audio Engine
+    // MARK: - Anti-Drift Pomodoro, +5m Flow Extend, Manual Session Entry & Historical Session Management
 
     private var currentBoundTaskTitle: String {
         if let tid = activeTimer.selectedTaskId,
@@ -1327,6 +1635,13 @@ public final class FlowStore {
             return task.category
         }
         return "核心专注"
+    }
+
+    public func isStrictImmersionLocked(at now: Date = Date()) -> Bool {
+        guard preferences.strictImmersionEnabled else { return false }
+        let isFocus = (activeTimer.phase == .focusing) || (activeTimer.phase == .paused && activeTimer.phaseBeforePause == .focusing)
+        guard isFocus else { return false }
+        return activeTimer.currentElapsedSeconds(at: now) >= 180
     }
 
     public func launchFocus(for task: TaskItem?, timeBlock: TimeBlock? = nil) {
@@ -1371,7 +1686,7 @@ public final class FlowStore {
         if activeTimer.phase == .focusing {
             syncAmbientAudio()
         } else {
-            AmbientAudioService.shared.stop()
+            AmbientAudioService.shared.fadeOutAndStop()
         }
         schedulePersistence(rebuildCaches: false)
     }
@@ -1413,6 +1728,29 @@ public final class FlowStore {
         syncLiveActivityState(at: current)
         triggerLightHaptic()
         schedulePersistence(rebuildCaches: false)
+    }
+
+    /// Extends current active or paused Pomodoro countdown by `+5` minutes seamlessly (updating Live Activity & Notification).
+    @discardableResult
+    public func extendActiveFocus(byMinutes minutes: Int = 5) -> Bool {
+        let current = Date()
+        guard activeTimer.extendFocusDuration(byMinutes: minutes) else { return false }
+
+        if activeTimer.phase == .focusing, let target = activeTimer.phaseTargetEndAt {
+            scheduleTimerNotification(
+                at: target,
+                title: "专注完成 · \(currentBoundTaskTitle)",
+                body: "已完成加时心流，长按通知可直接开启休息。",
+                includeActions: true
+            )
+            scheduleExactPhaseDeadlineWakeup()
+            syncAmbientAudio(at: current)
+        }
+
+        syncLiveActivityState(at: current)
+        triggerSelectionHaptic()
+        schedulePersistence(rebuildCaches: false)
+        return true
     }
 
     public func pauseTimer() {
@@ -1532,9 +1870,11 @@ public final class FlowStore {
             startedAt: start,
             endedAt: endedAt,
             durationSeconds: durationSeconds,
-            status: status
+            status: status,
+            isManualEntry: false
         )
         sessions.insert(session, at: 0)
+        sessions.sort { $0.startedAt > $1.startedAt }
 
         if status == .completed && (boundTask == nil || preferences.promptReflectionAfterFocus) {
             pendingReflectionSessionId = session.id
@@ -1542,6 +1882,49 @@ public final class FlowStore {
 
         triggerSuccessHaptic()
         schedulePersistence(rebuildCaches: true)
+    }
+
+    /// Manually logs a retroactive focus session (e.g. when the user forgot to press Start), rejecting future timestamps.
+    @discardableResult
+    public func addManualFocusSession(
+        attributedTask: TaskItem?,
+        customTitle: String,
+        category: String,
+        startedAt: Date,
+        durationMinutes: Int,
+        rating: Int?,
+        reflectionNote: String
+    ) -> Bool {
+        let clampedMinutes = max(1, min(360, durationMinutes))
+        let durSec = clampedMinutes * 60
+        let now = Date()
+        guard startedAt <= now else { return false }
+
+        let effectiveEnd = min(now, startedAt.addingTimeInterval(TimeInterval(durSec)))
+        let effectiveSec = max(60, Int(round(effectiveEnd.timeIntervalSince(startedAt))))
+        let trimmedTitle = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = attributedTask?.title ?? (trimmedTitle.isEmpty ? "补录心流专注" : trimmedTitle)
+        let resolvedCategory = attributedTask?.category ?? (category.isEmpty ? "核心专注" : category)
+
+        let manualSession = FocusSession(
+            taskId: attributedTask?.id,
+            timeBlockId: nil,
+            taskTitleSnapshot: resolvedTitle,
+            categorySnapshot: resolvedCategory,
+            mode: .pomodoro,
+            startedAt: startedAt,
+            endedAt: effectiveEnd,
+            durationSeconds: effectiveSec,
+            status: .completed,
+            focusRating: rating,
+            reflectionNote: reflectionNote.trimmingCharacters(in: .whitespacesAndNewlines),
+            isManualEntry: true
+        )
+        sessions.append(manualSession)
+        sessions.sort { $0.startedAt > $1.startedAt }
+        triggerSuccessHaptic()
+        schedulePersistence(rebuildCaches: true)
+        return true
     }
 
     public func saveSessionReflection(
@@ -1564,8 +1947,46 @@ public final class FlowStore {
         schedulePersistence(rebuildCaches: true)
     }
 
+    public func updateHistoricalSession(
+        sessionId: UUID,
+        title: String,
+        category: String,
+        rating: Int?,
+        note: String,
+        attributedTask: TaskItem?
+    ) {
+        guard let idx = sessions.firstIndex(where: { $0.id == sessionId }) else { return }
+        if let task = attributedTask {
+            sessions[idx].taskId = task.id
+            sessions[idx].taskTitleSnapshot = task.title
+            sessions[idx].categorySnapshot = task.category
+        } else {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                sessions[idx].taskTitleSnapshot = trimmed
+            }
+            if !category.isEmpty {
+                sessions[idx].categorySnapshot = category
+            }
+        }
+        sessions[idx].focusRating = rating
+        sessions[idx].reflectionNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        triggerLightHaptic()
+        schedulePersistence(rebuildCaches: true)
+    }
+
+    public func deleteFocusSession(_ sessionId: UUID) {
+        sessions.removeAll { $0.id == sessionId }
+        if pendingReflectionSessionId == sessionId {
+            pendingReflectionSessionId = nil
+        }
+        triggerLightHaptic()
+        schedulePersistence(rebuildCaches: true)
+    }
+
     private func transitionToBreak(at current: Date) {
-        AmbientAudioService.shared.stop()
+        // Smooth 0.65s fade-out & auto-mute during break phase
+        AmbientAudioService.shared.fadeOutAndStop()
 
         let nextCycle = activeTimer.completedFocusCycles + 1
         let isLong = (nextCycle % max(2, preferences.cyclesBeforeLongBreak)) == 0
@@ -1595,7 +2016,7 @@ public final class FlowStore {
 
     private func resetToIdle() {
         phaseDeadlineTask?.cancel()
-        AmbientAudioService.shared.stop()
+        AmbientAudioService.shared.fadeOutAndStop()
         LiveActivityManager.shared.endAllActivities()
 
         let preservedTask = activeTimer.selectedTaskId
@@ -1613,7 +2034,7 @@ public final class FlowStore {
 
     private func syncAmbientAudio(at reference: Date = Date()) {
         guard activeTimer.phase == .focusing else {
-            AmbientAudioService.shared.stop()
+            AmbientAudioService.shared.fadeOutAndStop()
             return
         }
         AmbientAudioService.shared.startOrUpdate(

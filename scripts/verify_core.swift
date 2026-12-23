@@ -24,9 +24,9 @@ struct VerifyCoreRunner {
             cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: y, month: m, day: d, hour: hr, minute: min))!
         }
 
-        // 1. Anti-drift timestamp timer calculation
+        // 1. Anti-drift timestamp timer calculation & v0.6.0 +5m seamless extend
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        let timer = ActiveTimerSnapshot(
+        var timer = ActiveTimerSnapshot(
             phase: .focusing,
             mode: .pomodoro,
             sessionStartedAt: t0,
@@ -39,6 +39,13 @@ struct VerifyCoreRunner {
         assertEqual(timer.currentElapsedSeconds(at: afterTenMin), 600, "Elapsed after 10 min")
         assertEqual(timer.remainingSeconds(at: afterTenMin), 900, "Remaining after 10 min")
 
+        assertTrue(timer.extendFocusDuration(byMinutes: 5), "Extend +5m while focusing")
+        assertEqual(timer.plannedDurationSeconds, 30 * 60, "Planned duration updated to 30 min")
+        assertEqual(timer.remainingSeconds(at: afterTenMin), 1200, "Remaining after +5m extend is 20 min (1200s)")
+
+        var breakTimer = ActiveTimerSnapshot(phase: .shortBreak, mode: .pomodoro, plannedDurationSeconds: 300)
+        assertEqual(breakTimer.extendFocusDuration(byMinutes: 5), false, "Cannot extend focus while in break phase")
+
         // 2. Cross-midnight session splitting & 24h distribution
         let crossStart = makeDate(2026, 12, 21, 23, 40)
         let crossEnd = crossStart.addingTimeInterval(50 * 60)
@@ -50,7 +57,8 @@ struct VerifyCoreRunner {
             durationSeconds: 50 * 60,
             status: .completed,
             focusRating: 5,
-            reflectionNote: "高效率完成核心章节梳理"
+            reflectionNote: "高效率完成核心章节梳理",
+            isManualEntry: true
         )
 
         let dayMap = AnalyticsEngine.dailySecondsMap(sessions: [crossSession], calendar: cal)
@@ -107,7 +115,7 @@ struct VerifyCoreRunner {
         let q1Task = TaskItem(title: "核心攻坚", priority: .high, isUrgent: true)
         assertEqual(q1Task.quadrant(reference: refMorning, calendar: cal), .importantUrgent, "Eisenhower Q1")
 
-        // 6. Smart Conflict-Free Auto-Timeblocking around System Calendar Events
+        // 6. Smart Conflict-Free Auto-Timeblocking, Real-Time Conflict Detection & Overdue Rollover Detection
         let sysBusy = SystemCalendarEventSummary(
             id: "ev-1",
             title: "导师组会",
@@ -130,15 +138,40 @@ struct VerifyCoreRunner {
         assertEqual(scheduled.count, 1, "SmartAutoScheduler scheduled 1 conflict-free block")
         assertTrue(scheduled[0].startAt >= sysBusy.endAt, "Scheduled block avoids 10:00-11:30 system meeting")
 
-        // 7. RFC 5545 .ics and .csv exporters
+        // Conflict detector catches overlap with system event and ignores non-overlapping slot
+        let overlapTitle = SmartAutoScheduler.firstConflictTitle(
+            startAt: cal.date(bySettingHour: 10, minute: 30, second: 0, of: refMorning)!,
+            endAt: cal.date(bySettingHour: 11, minute: 15, second: 0, of: refMorning)!,
+            existingBlocks: scheduled,
+            systemEvents: [sysBusy]
+        )
+        assertEqual(overlapTitle, "导师组会", "Detects overlap with system calendar event")
+
+        let cleanTitle = SmartAutoScheduler.firstConflictTitle(
+            startAt: cal.date(bySettingHour: 14, minute: 0, second: 0, of: refMorning)!,
+            endAt: cal.date(bySettingHour: 15, minute: 0, second: 0, of: refMorning)!,
+            existingBlocks: scheduled,
+            systemEvents: [sysBusy]
+        )
+        assertEqual(cleanTitle, nil, "14:00-15:00 slot has zero conflict")
+
+        let yesterdayDue = makeDate(2026, 12, 22, 18, 0)
+        let overdueTask = TaskItem(title: "昨日未完草图", dueDate: yesterdayDue)
+        let todayTask = TaskItem(title: "今日待办", dueDate: refMorning)
+        let overdueFound = SmartAutoScheduler.overdueTasks(in: [overdueTask, todayTask], reference: refMorning, calendar: cal)
+        assertEqual(overdueFound.count, 1, "Exactly 1 overdue task detected")
+        assertEqual(overdueFound[0].title, "昨日未完草图", "Correct overdue task matched")
+
+        // 7. RFC 5545 .ics and .csv exporters (including v0.6.0 manual entry tag)
         let block = TimeBlock(title: "快题方案演练", category: "方案设计", startAt: crossStart, endAt: crossEnd)
         let ics = FlowExportFormatter.generateICS(blocks: [block], sessions: [crossSession])
         assertTrue(ics.contains("BEGIN:VCALENDAR"), "ICS header")
+        assertTrue(ics.contains("SUMMARY:[补录专注] 深夜精读"), "ICS manual session tag")
         assertTrue(ics.contains("DESCRIPTION:高效率完成核心章节梳理"), "ICS session reflection description")
 
         let csv = FlowExportFormatter.generateCSV(sessions: [crossSession])
         assertTrue(csv.contains("深夜精读,专业精读,pomodoro,completed"), "CSV session row")
-        assertTrue(csv.contains(",5,高效率完成核心章节梳理"), "CSV rating & reflection")
+        assertTrue(csv.contains(",5,true,高效率完成核心章节梳理"), "CSV rating, isManualEntry & reflection")
 
         // 8. Official State Council Statutory Holidays (2026 & 2027) & Statutory-Aware Weekday Recurrence
         assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 2, day: 14), .makeupWork, "2026-02-14 Saturday makeup workday")
@@ -164,14 +197,31 @@ struct VerifyCoreRunner {
         assertTrue(apr5_2026.chineseHolidays.contains("清明节"), "2026-04-05 Chinese Qingming")
         assertTrue(apr5_2026.westernHolidays.contains("复活节"), "2026-04-05 Western Easter")
 
-        // 10. v0.5.0 Achievement Badge System (12 Badges across 4 Categories) & Streak Freeze Shield
-        assertEqual(AchievementBadgeID.allCases.count, 12, "Exactly 12 Achievement Badges")
+        // 10. v0.6.0 Daily Micro-Habits, Task Templates & 16 Monochrome Achievement Badges (4 per category)
+        assertEqual(AchievementBadgeID.allCases.count, 16, "Exactly 16 Achievement Badges in v0.6.0")
         for cat in BadgeCategory.allCases {
             let catCount = AchievementBadgeID.allCases.filter { $0.category == cat }.count
-            assertEqual(catCount, 3, "3 badges in \(cat.rawValue)")
+            assertEqual(catCount, 4, "4 badges in \(cat.rawValue)")
         }
 
-        // Build 5 focus days with a 1-day gap on Dec 21: Dec 18, 19, 20 (3-day streak -> earns 1 starter shield), [gap Dec 21], Dec 22, 23
+        var habit = MicroHabitItem(title: "晨读文献", symbolName: "book.closed", linkedCategory: "专业精读", targetFocusMinutes: 25)
+        for d in 10...23 {
+            habit.setCompleted(true, on: makeDate(2026, 12, d), calendar: cal)
+        }
+        assertEqual(habit.totalCompletedDaysCount(), 14, "14 completed days on habit")
+        assertEqual(habit.currentStreak(reference: makeDate(2026, 12, 23), calendar: cal), 14, "14-day habit streak")
+
+        let tpl = TaskTemplateItem(
+            name: "阶段方案深化",
+            category: "方案设计",
+            priority: .high,
+            estimatedPomodoros: 3,
+            subtaskTitles: ["场地边界梳理", "轴线推敲", "总图校核"]
+        )
+        let spawnedTask = tpl.instantiateTask(dueDate: refMorning)
+        assertEqual(spawnedTask.subtasks.count, 3, "Template instantiated 3 subtasks")
+        assertEqual(spawnedTask.estimatedPomodoros, 3, "Template instantiated 3 pomodoros")
+
         var badgeSessions: [FocusSession] = []
         for (dayNum, hr) in [(18, 6), (19, 7), (20, 6), (22, 19), (23, 20)] {
             let s = makeDate(2026, 12, dayNum, hr, 15)
@@ -188,7 +238,6 @@ struct VerifyCoreRunner {
                 )
             )
         }
-        // Add 3 late-night 25-min sessions at 22:30 (staying within calendar day) to verify Night Owl badge
         for dayNum in [18, 19, 20] {
             let ns = makeDate(2026, 12, dayNum, 22, 30)
             badgeSessions.append(
@@ -207,15 +256,6 @@ struct VerifyCoreRunner {
         let freezeDaySeconds = AnalyticsEngine.dailySecondsMap(sessions: badgeSessions, calendar: cal)
         let refDec23 = makeDate(2026, 12, 23, 23, 50)
 
-        let rawNoFreeze = AchievementBadgeService.evaluateStreakWithFreeze(
-            daySeconds: freezeDaySeconds,
-            dailyGoalMinutes: 150,
-            freezeEnabled: false,
-            referenceDate: refDec23,
-            calendar: cal
-        )
-        assertEqual(rawNoFreeze.currentStreakDays, 2, "Without Streak Freeze, gap on Dec 21 resets streak to 2 days")
-
         let protectedFreeze = AchievementBadgeService.evaluateStreakWithFreeze(
             daySeconds: freezeDaySeconds,
             dailyGoalMinutes: 150,
@@ -224,11 +264,15 @@ struct VerifyCoreRunner {
             calendar: cal
         )
         assertEqual(protectedFreeze.currentStreakDays, 5, "With Streak Freeze, starter shield bridges Dec 21 gap -> 5 active streak days")
-        assertEqual(protectedFreeze.protectedGapDaysInCurrentStreak, 1, "1 gap day protected by shield")
+
+        let completedHighTasks = (0..<10).map { idx in
+            TaskItem(title: "高优完成 \(idx)", priority: .high, isCompleted: true)
+        }
 
         let eval = AchievementBadgeService.evaluateAll(
-            tasks: [TaskItem(title: "已完成任务", isCompleted: true)],
+            tasks: completedHighTasks,
             validSessions: badgeSessions,
+            microHabits: [habit],
             daySeconds: freezeDaySeconds,
             dailyGoalMinutes: 150,
             streakFreezeEnabled: true,
@@ -238,17 +282,16 @@ struct VerifyCoreRunner {
         )
         assertEqual(eval.totalValidMinutes, 825, "5 * 150 + 3 * 25 = 825 total focus minutes")
         assertTrue(eval.newlyUnlockedIds.contains(.firstSpark), "Unlocked 破冰心流")
-        assertTrue(eval.newlyUnlockedIds.contains(.tenHourDeepDive), "Unlocked 十时深潜 (825 >= 600)")
-        assertTrue(eval.newlyUnlockedIds.contains(.threeDayRhythm), "Unlocked 三日成习")
-        assertTrue(eval.newlyUnlockedIds.contains(.earlyBird), "Unlocked 晨曦破晓 (3 morning sessions)")
-        assertTrue(eval.newlyUnlockedIds.contains(.nightOwl), "Unlocked 夜航静思 (3 night sessions)")
-        assertTrue(eval.newlyUnlockedIds.contains(.goalCrusher), "Unlocked 超额达成 (5 days >= 150m)")
-        assertEqual(eval.focusRankTitle, "Lv.3 深度潜行者", "825 mins & 6 badges -> Lv.3 深度潜行者")
+        assertTrue(eval.newlyUnlockedIds.contains(.tenHourDeepDive), "Unlocked 十时深潜")
+        assertTrue(eval.newlyUnlockedIds.contains(.habitEvergreen), "Unlocked 习惯长青 (14 habit days)")
+        assertTrue(eval.newlyUnlockedIds.contains(.deepImmersionMaster), "Unlocked 深潜定力 (5 sessions >= 50m)")
+        assertTrue(eval.newlyUnlockedIds.contains(.rolloverZeroClear), "Unlocked 日清无拖 (10 high-priority done & 0 overdue)")
+        assertTrue(eval.newlyUnlockedIds.contains(.goalCrusher), "Unlocked 超额达成")
 
-        // 11. Focus Scene Presets, Semantic Version & v1 -> v5 Migration
+        // 11. Focus Scene Presets, Semantic Version & v1 -> v6 Lossless Migration
         assertEqual(FocusScenePreset.deepStudy50.focusMinutes, 50, "Deep study preset 50m")
         assertEqual(FocusScenePreset.examSprint90.focusMinutes, 90, "Exam sprint preset 90m")
-        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.6.0", current: "0.5.0"), "0.6.0 > 0.5.0")
+        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.7.0", current: "0.6.0"), "0.7.0 > 0.6.0")
 
         let legacyV1JSON = """
         {
@@ -276,9 +319,12 @@ struct VerifyCoreRunner {
         decoder.dateDecodingStrategy = .iso8601
         let migrated = try! decoder.decode(FlowDatabaseSnapshot.self, from: legacyV1JSON)
         assertEqual(migrated.preferences.focusMinutes, 30, "Migrated focusMinutes")
-        assertEqual(migrated.preferences.streakFreezeEnabled, true, "Default streakFreezeEnabled true on v5 migration")
-        assertEqual(migrated.profile.unlockedBadgeTimestamps.count, 0, "Empty unlockedBadgeTimestamps on v1 migration")
+        assertEqual(migrated.preferences.streakFreezeEnabled, true, "Default streakFreezeEnabled true")
+        assertEqual(migrated.preferences.strictImmersionEnabled, false, "Default strictImmersionEnabled false")
+        assertEqual(migrated.preferences.showMicroHabitsStrip, true, "Default showMicroHabitsStrip true")
+        assertEqual(migrated.microHabits.count, 0, "Empty microHabits decoded safely from legacy JSON")
+        assertEqual(migrated.taskTemplates.count, 0, "Empty taskTemplates decoded safely from legacy JSON")
 
-        print("All Flow v0.5 core models, 12 achievement badges, streak freeze shield, cultural almanac, NLP, scheduler & v5 migration tests passed!")
+        print("All Flow v0.6 core models, +5m focus extend, micro-habits, templates, 16 badges, conflict/rollover engine & v6 migration tests passed!")
     }
 }

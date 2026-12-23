@@ -20,7 +20,7 @@ public enum PDFReportService {
         format.documentInfo = [
             kCGPDFContextTitle as String: "Flow 专注统计复盘报告 - \(rangeTitle)",
             kCGPDFContextAuthor as String: profile.displayName,
-            kCGPDFContextCreator as String: "Flow iOS v0.5 Native"
+            kCGPDFContextCreator as String: "Flow iOS v0.6 Native"
         ]
 
         let renderer = UIGraphicsPDFRenderer(bounds: pageRect, format: format)
@@ -55,7 +55,8 @@ public enum PDFReportService {
             dateFormatter.locale = Locale(identifier: "zh_CN")
             dateFormatter.dateFormat = "yyyy年M月d日 HH:mm"
             let badgeCount = profile.unlockedBadgeTimestamps.count
-            let metaText = "通行证 ID：\(profile.flowID)   ·   已点亮徽章：\(badgeCount)/12   ·   生成时间：\(dateFormatter.string(from: Date()))"
+            let totalBadges = AchievementBadgeID.allCases.count
+            let metaText = "通行证 ID：\(profile.flowID)   ·   已点亮徽章：\(badgeCount)/\(totalBadges)   ·   生成时间：\(dateFormatter.string(from: Date()))"
             let metaAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
                 .foregroundColor: inkSecondary
@@ -176,7 +177,8 @@ public enum PDFReportService {
             for session in recentSessions.prefix(10) where y < pageRect.height - 80 {
                 let mins = max(1, Int(round(Double(session.durationSeconds) / 60.0)))
                 let stars = session.focusRating.map { String(repeating: "★", count: $0) } ?? ""
-                let headerLine = "\(timeFmt.string(from: session.startedAt))  |  \(session.taskTitleSnapshot)  [\(session.categorySnapshot) · \(mins) 分钟] \(stars)"
+                let manualTag = session.isManualEntry ? "[补录] " : ""
+                let headerLine = "\(timeFmt.string(from: session.startedAt))  |  \(manualTag)\(session.taskTitleSnapshot)  [\(session.categorySnapshot) · \(mins) 分钟] \(stars)"
                 let itemAttrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
                     .foregroundColor: inkBlack
@@ -206,7 +208,7 @@ public enum PDFReportService {
 
             // Footer
             let footerY = pageRect.height - margin + 8
-            let footerText = "Generated offline by Flow v0.5 · Apple Native SwiftUI Monochrome Flat & Achievement Edition"
+            let footerText = "Generated offline by Flow v0.6 · Apple Native SwiftUI Monochrome Flat & 16-Badge Edition"
             NSString(string: footerText).draw(at: CGPoint(x: margin, y: footerY), withAttributes: metaAttrs)
         }
 

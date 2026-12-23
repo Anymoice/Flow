@@ -28,7 +28,7 @@ struct ProfileSettingsView: View {
         if store.preferences.biometricLockEnabled {
             return "\(biometricLock.biometricTypeLabel)已开"
         }
-        return store.preferences.liveActivityEnabled ? "灵动岛已开" : "基础模式"
+        return store.preferences.liveActivityEnabled ? "灵动岛直控" : "基础模式"
     }
 
     var body: some View {
@@ -74,8 +74,8 @@ struct ProfileSettingsView: View {
                     } label: {
                         FlatSettingsHubRow(
                             icon: "flag.checkered",
-                            title: "倒数日与分类管理",
-                            summary: "\(store.milestones.count)节点 · \(store.categories.count)分类"
+                            title: "习惯、模板与分类管理",
+                            summary: "\(store.microHabits.count)习惯 · \(store.categories.count)分类"
                         )
                     }
                 }
@@ -199,7 +199,7 @@ struct ProfileSettingsView: View {
         }
     }
 
-    // MARK: - Module 2: Monochrome Achievement Badge Showcase
+    // MARK: - Module 2: Monochrome Achievement Badge Showcase (16 Badges)
 
     private var badgeShowcaseSection: some View {
         Section {
@@ -213,7 +213,7 @@ struct ProfileSettingsView: View {
                             Text("心流成就徽章馆")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
-                            Text("达成专注里程碑自动点亮，可佩戴至个人通行证")
+                            Text("16 枚极简黑白勋章自动点亮，可佩戴至个人通行证")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -297,7 +297,7 @@ private struct FlatSettingsHubRow: View {
     }
 }
 
-// MARK: - Full Achievement Badge Gallery & Shareable Poster
+// MARK: - Full Achievement Badge Gallery & Shareable 4x4 Poster
 
 struct AchievementBadgeGalleryView: View {
     @Environment(FlowStore.self) private var store
@@ -528,7 +528,7 @@ private struct BadgePosterShareSheet: View {
                     img
                         .resizable()
                         .scaledToFit()
-                        .frame(maxHeight: 360)
+                        .frame(maxHeight: 380)
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .padding(.horizontal, 20)
 
@@ -594,13 +594,13 @@ private struct BadgeWallPosterCard: View {
                         ZStack {
                             Circle()
                                 .fill(st.isUnlocked ? Color.white : Color.white.opacity(0.08))
-                                .frame(width: 40, height: 40)
+                                .frame(width: 38, height: 38)
                             Image(systemName: st.badge.symbolName)
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.system(size: 14.5, weight: .bold))
                                 .foregroundStyle(st.isUnlocked ? Color.black : Color.white.opacity(0.28))
                         }
                         Text(st.badge.title)
-                            .font(.system(size: 9.5, weight: st.isUnlocked ? .semibold : .regular))
+                            .font(.system(size: 9, weight: st.isUnlocked ? .semibold : .regular))
                             .foregroundStyle(st.isUnlocked ? Color.white : Color.white.opacity(0.38))
                             .lineLimit(1)
                     }
@@ -612,7 +612,7 @@ private struct BadgeWallPosterCard: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(Color.white.opacity(0.6))
                 Spacer()
-                Text("Flow v0.5 · Monochrome Edition")
+                Text("Flow v0.6 · Monochrome Edition")
                     .font(.caption2)
                     .foregroundStyle(Color.white.opacity(0.42))
             }
@@ -675,7 +675,7 @@ private struct AppearanceSettingsDetailView: View {
     }
 }
 
-// MARK: - Secondary Screen 2: Focus, Pomodoro Scene Presets & Streak Freeze
+// MARK: - Secondary Screen 2: Focus, Pomodoro Scene Presets, Strict Immersion & Streak Freeze
 
 private struct FocusTimerSettingsDetailView: View {
     @Environment(FlowStore.self) private var store
@@ -802,6 +802,21 @@ private struct FocusTimerSettingsDetailView: View {
 
             Section {
                 HStack(spacing: 12) {
+                    FlowSettingsRowIcon("scope")
+                    Toggle(
+                        "启用“严格深潜模式”",
+                        isOn: Binding(
+                            get: { store.preferences.strictImmersionEnabled },
+                            set: {
+                                var p = store.preferences
+                                p.strictImmersionEnabled = $0
+                                store.updatePreferences(p)
+                            }
+                        )
+                    )
+                }
+
+                HStack(spacing: 12) {
                     FlowSettingsRowIcon("shield.lefthalf.filled")
                     Toggle(
                         "启用连续打卡“节律休整护盾”",
@@ -825,9 +840,9 @@ private struct FocusTimerSettingsDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("连续打卡保护机制")
+                Text("严格深潜与连续打卡保护")
             } footer: {
-                Text("每累计 7 天完成每日专注目标（或首次达成 3 日连击）自动获赠 1 张休整护盾（上限 2 张），遇到单日外出休息时自动抵消断签。")
+                Text("严格深潜开启后，专注满 3 分钟将拦截误触放弃，并在切出后台时发送静默拉回提醒；节律休整护盾可在单日未打卡时自动抵消断签。")
             }
 
             Section("环境音、常亮桌面钟与交互反馈") {
@@ -1004,12 +1019,14 @@ private struct CalendarCulturalSettingsDetailView: View {
     }
 }
 
-// MARK: - Secondary Screen 4: Countdown Milestones & Custom Category Manager
+// MARK: - Secondary Screen 4: Micro-Habits, Task Templates, Countdown Milestones & Category Manager
 
 private struct MilestoneAndCategoryManagerView: View {
     @Environment(FlowStore.self) private var store
 
     @State private var showingMilestoneSheet = false
+    @State private var showingMicroHabitsSheet = false
+    @State private var showingTemplatesSheet = false
     @State private var newCategoryName: String = ""
     @State private var categoryToRename: String?
     @State private var renamedCategoryText: String = ""
@@ -1017,6 +1034,57 @@ private struct MilestoneAndCategoryManagerView: View {
 
     var body: some View {
         List {
+            Section("日常微习惯与子步骤模板") {
+                HStack(spacing: 12) {
+                    FlowSettingsRowIcon("leaf")
+                    Toggle(
+                        "在待办顶部展示微习惯打卡栏",
+                        isOn: Binding(
+                            get: { store.preferences.showMicroHabitsStrip },
+                            set: {
+                                var p = store.preferences
+                                p.showMicroHabitsStrip = $0
+                                store.updatePreferences(p)
+                            }
+                        )
+                    )
+                }
+
+                Button {
+                    showingMicroHabitsSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        FlowSettingsRowIcon("checkmark.circle")
+                        Text("管理日常微习惯与专注自动联动")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(store.microHabits.count) 项")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Button {
+                    showingTemplatesSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        FlowSettingsRowIcon("doc.on.doc")
+                        Text("管理常用子步骤任务模板")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(store.taskTemplates.count) 个")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+
             Section("目标倒数日节点（同步桌面小组件）") {
                 Button {
                     showingMilestoneSheet = true
@@ -1129,14 +1197,20 @@ private struct MilestoneAndCategoryManagerView: View {
                         .font(.caption)
                 }
             } footer: {
-                Text("重命名分类会自动同步更新关联的待办事项、日历时间块与历史统计；删除分类会将原事项安全归入首个默认分类。")
+                Text("重命名分类会自动同步更新关联的待办事项、微习惯、模板、时间块与历史统计；删除分类会将原事项安全归入首个默认分类。")
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("倒数日与分类管理")
+        .navigationTitle("习惯、模板与分类管理")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingMilestoneSheet) {
             MilestoneManagerSheet()
+        }
+        .sheet(isPresented: $showingMicroHabitsSheet) {
+            MicroHabitManagerSheet()
+        }
+        .sheet(isPresented: $showingTemplatesSheet) {
+            TaskTemplateManagerSheet()
         }
         .alert("重命名分类", isPresented: $showingRenameAlert) {
             TextField("新分类名称", text: $renamedCategoryText)
@@ -1147,7 +1221,7 @@ private struct MilestoneAndCategoryManagerView: View {
                 }
             }
         } message: {
-            Text("关联该分类的所有待办事项、时间块与专注记录都会自动同步更新。")
+            Text("关联该分类的所有待办事项、微习惯、时间块与专注记录都会自动同步更新。")
         }
     }
 
@@ -1212,7 +1286,7 @@ private struct SystemPrivacySettingsDetailView: View {
                 HStack(spacing: 12) {
                     FlowSettingsRowIcon("platter.filled.top.iphone")
                     Toggle(
-                        "锁屏实时活动与灵动岛 (ActivityKit)",
+                        "锁屏实时活动与灵动岛免解锁直控",
                         isOn: Binding(
                             get: { store.preferences.liveActivityEnabled },
                             set: {
@@ -1254,7 +1328,7 @@ private struct SystemPrivacySettingsDetailView: View {
             } header: {
                 Text("Apple 原生系统级能力")
             } footer: {
-                Text("Flow 还内置了 iOS 控制中心组件（Flow 番茄专注）：在系统控制中心长按空白处添加控制项，即可一键启停番茄钟。")
+                Text("Flow 现已提供 5 款原生组件：主屏幕交互心流、黑白点阵专注热力图（小号 7 周 / 中号 15 周）、目标倒数日、锁屏可交互灵动岛与 iOS 控制中心一键番茄开关。")
             }
         }
         .listStyle(.insetGrouped)
@@ -1376,7 +1450,7 @@ private struct BackupAndUpdateSettingsDetailView: View {
             Section("示例数据与重置") {
                 Button {
                     store.resetDemoData()
-                    showAlert(title: "已恢复示例数据", message: "演示待办、时间块、倒数日与专注统计记录已重新载入。")
+                    showAlert(title: "已恢复示例数据", message: "演示待办、微习惯、子步骤模板、时间块与专注记录已重新载入。")
                 } label: {
                     HStack(spacing: 12) {
                         FlowSettingsRowIcon("sparkles.rectangle.stack")
@@ -1406,7 +1480,7 @@ private struct BackupAndUpdateSettingsDetailView: View {
             isPresented: $showingBackupExporter,
             document: backupDocument,
             contentType: .json,
-            defaultFilename: "Flow-Backup-v5.json"
+            defaultFilename: "Flow-Backup-v6.json"
         ) { result in
             switch result {
             case .success:
@@ -1428,7 +1502,7 @@ private struct BackupAndUpdateSettingsDetailView: View {
                 store.clearAllData()
             }
         } message: {
-            Text("此操作将清空当前设备中的全部待办、时间块、徽章进度与专注记录（可随时从本地快照时光机或 iCloud 备份恢复）。")
+            Text("此操作将清空当前设备中的全部待办、微习惯、时间块、徽章进度与专注记录（可随时从本地快照时光机或 iCloud 备份恢复）。")
         }
         .alert(alertTitle, isPresented: $showingInfoAlert) {
             Button("好", role: .cancel) {}
@@ -1503,7 +1577,7 @@ private struct BackupAndUpdateSettingsDetailView: View {
             if let data = try? Data(contentsOf: first) {
                 do {
                     try store.importFullBackupData(data)
-                    showAlert(title: "恢复成功", message: "全部待办、日程、徽章记录与专注统计已无损恢复。")
+                    showAlert(title: "恢复成功", message: "全部待办、微习惯、模板、日程、徽章记录与专注统计已无损恢复。")
                 } catch {
                     showAlert(title: "备份格式无效", message: error.localizedDescription)
                 }
@@ -1650,7 +1724,7 @@ struct AccountArchitectureSheet: View {
                     LabeledContent("响应式引擎", value: "Swift @Observable (零轮询 120fps)")
                     LabeledContent("UI 视觉层级", value: "顶底原生玻璃 + 内页纯净扁平")
                     LabeledContent("主数据库引擎", value: store.isUsingSwiftData ? "Apple SwiftData (ORM)" : "JSON Local Store")
-                    LabeledContent("数据表 Schema", value: "v5 (成就徽章/休整护盾/分类管理)")
+                    LabeledContent("数据表 Schema", value: "v6 (微习惯/模板/16枚勋章/热力图组件)")
                 }
             }
             .navigationTitle("账号与引擎架构")

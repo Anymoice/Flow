@@ -353,6 +353,145 @@ public struct ScratchpadEntry: Identifiable, Codable, Equatable, Hashable, Senda
     }
 }
 
+// MARK: - v0.6.0 Daily Micro-Habits & Subtask Templates
+
+public struct MicroHabitItem: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var symbolName: String
+    /// Optional focus category linkage: when non-nil, focusing `targetFocusMinutes` in this category auto-checks today!
+    public var linkedCategory: String?
+    public var targetFocusMinutes: Int
+    /// Sorted YYYYMMDD integer keys (e.g., 20261223) for O(1) timezone-resilient daily check-ins
+    public var completedDayKeys: [Int]
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        symbolName: String = "sparkles",
+        linkedCategory: String? = nil,
+        targetFocusMinutes: Int = 25,
+        completedDayKeys: [Int] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.symbolName = symbolName
+        self.linkedCategory = linkedCategory
+        self.targetFocusMinutes = max(5, targetFocusMinutes)
+        self.completedDayKeys = Array(Set(completedDayKeys)).sorted()
+        self.createdAt = createdAt
+    }
+
+    public static func dayKey(for date: Date, calendar: Calendar = .current) -> Int {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return (comps.year ?? 2026) * 10_000 + (comps.month ?? 1) * 100 + (comps.day ?? 1)
+    }
+
+    public static func date(fromDayKey key: Int, calendar: Calendar = .current) -> Date? {
+        let y = key / 10_000
+        let m = (key % 10_000) / 100
+        let d = key % 100
+        return calendar.date(from: DateComponents(year: y, month: m, day: d))
+    }
+
+    public func isCompleted(on date: Date, calendar: Calendar = .current) -> Bool {
+        let key = Self.dayKey(for: date, calendar: calendar)
+        return completedDayKeys.contains(key)
+    }
+
+    public mutating func setCompleted(_ completed: Bool, on date: Date, calendar: Calendar = .current) {
+        let key = Self.dayKey(for: date, calendar: calendar)
+        if completed {
+            if !completedDayKeys.contains(key) {
+                completedDayKeys.append(key)
+                completedDayKeys.sort()
+            }
+        } else {
+            completedDayKeys.removeAll { $0 == key }
+        }
+    }
+
+    public func currentStreak(reference: Date = Date(), calendar: Calendar = .current) -> Int {
+        let keySet = Set(completedDayKeys)
+        guard !keySet.isEmpty else { return 0 }
+        let today = calendar.startOfDay(for: reference)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+
+        var cursor: Date?
+        if keySet.contains(Self.dayKey(for: today, calendar: calendar)) {
+            cursor = today
+        } else if keySet.contains(Self.dayKey(for: yesterday, calendar: calendar)) {
+            cursor = yesterday
+        }
+
+        var streak = 0
+        while let day = cursor, keySet.contains(Self.dayKey(for: day, calendar: calendar)) {
+            streak += 1
+            cursor = calendar.date(byAdding: .day, value: -1, to: day)
+        }
+        return streak
+    }
+
+    public func totalCompletedDaysCount() -> Int {
+        Set(completedDayKeys).count
+    }
+}
+
+public struct TaskTemplateItem: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var category: String
+    public var priority: TaskPriority
+    public var isUrgent: Bool
+    public var estimatedPomodoros: Int
+    public var subtaskTitles: [String]
+    public var notes: String
+    public var createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        category: String = "核心专注",
+        priority: TaskPriority = .high,
+        isUrgent: Bool = false,
+        estimatedPomodoros: Int = 2,
+        subtaskTitles: [String] = [],
+        notes: String = "",
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.priority = priority
+        self.isUrgent = isUrgent
+        self.estimatedPomodoros = max(1, estimatedPomodoros)
+        self.subtaskTitles = subtaskTitles
+        self.notes = notes
+        self.createdAt = createdAt
+    }
+
+    public func instantiateTask(dueDate: Date? = Date()) -> TaskItem {
+        let subs = subtaskTitles
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { SubtaskItem(title: $0, isCompleted: false) }
+        return TaskItem(
+            title: name,
+            notes: notes,
+            category: category,
+            priority: priority,
+            recurrence: .none,
+            isUrgent: isUrgent,
+            isCompleted: false,
+            estimatedPomodoros: estimatedPomodoros,
+            dueDate: dueDate,
+            subtasks: subs
+        )
+    }
+}
+
 public struct SubtaskItem: Identifiable, Codable, Equatable, Hashable, Sendable {
     public var id: UUID
     public var title: String
@@ -439,6 +578,11 @@ public struct TaskItem: Identifiable, Codable, Equatable, Hashable, Sendable {
         externalReminderIdentifier = try c.decodeIfPresent(String.self, forKey: .externalReminderIdentifier)
         sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+
+    public func isOverdue(reference: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard !isCompleted, let due = dueDate else { return false }
+        return calendar.startOfDay(for: due) < calendar.startOfDay(for: reference)
     }
 
     public func effectiveUrgency(reference: Date = Date(), calendar: Calendar = .current) -> Bool {
@@ -561,6 +705,7 @@ public struct FocusSession: Identifiable, Codable, Equatable, Hashable, Sendable
     public var status: SessionStatus
     public var focusRating: Int?
     public var reflectionNote: String
+    public var isManualEntry: Bool
 
     public init(
         id: UUID = UUID(),
@@ -574,7 +719,8 @@ public struct FocusSession: Identifiable, Codable, Equatable, Hashable, Sendable
         durationSeconds: Int? = nil,
         status: SessionStatus = .completed,
         focusRating: Int? = nil,
-        reflectionNote: String = ""
+        reflectionNote: String = "",
+        isManualEntry: Bool = false
     ) {
         self.id = id
         self.taskId = taskId
@@ -593,11 +739,13 @@ public struct FocusSession: Identifiable, Codable, Equatable, Hashable, Sendable
             self.focusRating = nil
         }
         self.reflectionNote = reflectionNote
+        self.isManualEntry = isManualEntry
     }
 
     enum CodingKeys: String, CodingKey {
         case id, taskId, timeBlockId, taskTitleSnapshot, categorySnapshot
         case mode, startedAt, endedAt, durationSeconds, status, focusRating, reflectionNote
+        case isManualEntry
     }
 
     public init(from decoder: Decoder) throws {
@@ -615,6 +763,7 @@ public struct FocusSession: Identifiable, Codable, Equatable, Hashable, Sendable
         status = try c.decodeIfPresent(SessionStatus.self, forKey: .status) ?? .completed
         focusRating = try c.decodeIfPresent(Int.self, forKey: .focusRating)
         reflectionNote = try c.decodeIfPresent(String.self, forKey: .reflectionNote) ?? ""
+        isManualEntry = try c.decodeIfPresent(Bool.self, forKey: .isManualEntry) ?? false
     }
 
     public var durationMinutes: Double {
@@ -667,6 +816,9 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
     public var showChineseAlmanac: Bool
     // v0.5.0 Streak Freeze Protection Shield
     public var streakFreezeEnabled: Bool
+    // v0.6.0 Strict Deep Immersion Guard & Daily Micro-Habits Strip Visibility
+    public var strictImmersionEnabled: Bool
+    public var showMicroHabitsStrip: Bool
 
     public init(
         focusMinutes: Int = 25,
@@ -688,7 +840,9 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         holidayDisplayMode: HolidayDisplayMode = .both,
         showChineseStatutoryHolidays: Bool = true,
         showChineseAlmanac: Bool = true,
-        streakFreezeEnabled: Bool = true
+        streakFreezeEnabled: Bool = true,
+        strictImmersionEnabled: Bool = false,
+        showMicroHabitsStrip: Bool = true
     ) {
         self.focusMinutes = focusMinutes
         self.shortBreakMinutes = shortBreakMinutes
@@ -710,6 +864,8 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         self.showChineseStatutoryHolidays = showChineseStatutoryHolidays
         self.showChineseAlmanac = showChineseAlmanac
         self.streakFreezeEnabled = streakFreezeEnabled
+        self.strictImmersionEnabled = strictImmersionEnabled
+        self.showMicroHabitsStrip = showMicroHabitsStrip
     }
 
     enum CodingKeys: String, CodingKey {
@@ -718,7 +874,7 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         case overlaySystemCalendar, autoWriteBlocksToSystemCalendar, ambientPreset, ambientVolume
         case biometricLockEnabled, deskClockKeepAwake, promptReflectionAfterFocus
         case holidayDisplayMode, showChineseStatutoryHolidays, showChineseAlmanac
-        case streakFreezeEnabled
+        case streakFreezeEnabled, strictImmersionEnabled, showMicroHabitsStrip
     }
 
     public init(from decoder: Decoder) throws {
@@ -743,6 +899,8 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         showChineseStatutoryHolidays = try c.decodeIfPresent(Bool.self, forKey: .showChineseStatutoryHolidays) ?? true
         showChineseAlmanac = try c.decodeIfPresent(Bool.self, forKey: .showChineseAlmanac) ?? true
         streakFreezeEnabled = try c.decodeIfPresent(Bool.self, forKey: .streakFreezeEnabled) ?? true
+        strictImmersionEnabled = try c.decodeIfPresent(Bool.self, forKey: .strictImmersionEnabled) ?? false
+        showMicroHabitsStrip = try c.decodeIfPresent(Bool.self, forKey: .showMicroHabitsStrip) ?? true
     }
 
     public var matchedScenePreset: FocusScenePreset? {
@@ -818,6 +976,20 @@ public struct ActiveTimerSnapshot: Codable, Equatable, Sendable {
         }
         return max(0, plannedDurationSeconds - currentElapsedSeconds(at: now))
     }
+
+    /// Extends an active or paused focus countdown by `minutes` without resetting elapsed progress.
+    public mutating func extendFocusDuration(byMinutes minutes: Int) -> Bool {
+        let deltaSec = minutes * 60
+        guard deltaSec > 0, mode == .pomodoro else { return false }
+        let isFocusingOrPausedFocus = (phase == .focusing) || (phase == .paused && phaseBeforePause == .focusing)
+        guard isFocusingOrPausedFocus else { return false }
+
+        plannedDurationSeconds += deltaSec
+        if phase == .focusing, let target = phaseTargetEndAt {
+            phaseTargetEndAt = target.addingTimeInterval(TimeInterval(deltaSec))
+        }
+        return true
+    }
 }
 
 public struct FlowDatabaseSnapshot: Codable, Sendable {
@@ -828,18 +1000,22 @@ public struct FlowDatabaseSnapshot: Codable, Sendable {
     public var sessions: [FocusSession]
     public var milestones: [CountdownMilestone]
     public var scratchpadEntries: [ScratchpadEntry]
+    public var microHabits: [MicroHabitItem]
+    public var taskTemplates: [TaskTemplateItem]
     public var preferences: TimerPreferences
     public var activeTimer: ActiveTimerSnapshot
     public var categories: [String]
 
     public init(
-        schemaVersion: Int = 5,
+        schemaVersion: Int = 6,
         profile: UserProfile = UserProfile(),
         tasks: [TaskItem],
         timeBlocks: [TimeBlock],
         sessions: [FocusSession],
         milestones: [CountdownMilestone] = [],
         scratchpadEntries: [ScratchpadEntry] = [],
+        microHabits: [MicroHabitItem] = [],
+        taskTemplates: [TaskTemplateItem] = [],
         preferences: TimerPreferences = TimerPreferences(),
         activeTimer: ActiveTimerSnapshot = ActiveTimerSnapshot(),
         categories: [String] = ["核心专注", "专业精读", "方案设计", "日常事务"]
@@ -851,6 +1027,8 @@ public struct FlowDatabaseSnapshot: Codable, Sendable {
         self.sessions = sessions
         self.milestones = milestones
         self.scratchpadEntries = scratchpadEntries
+        self.microHabits = microHabits
+        self.taskTemplates = taskTemplates
         self.preferences = preferences
         self.activeTimer = activeTimer
         self.categories = categories
@@ -858,7 +1036,8 @@ public struct FlowDatabaseSnapshot: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, profile, tasks, timeBlocks, sessions
-        case milestones, scratchpadEntries, preferences, activeTimer, categories
+        case milestones, scratchpadEntries, microHabits, taskTemplates
+        case preferences, activeTimer, categories
     }
 
     public init(from decoder: Decoder) throws {
@@ -870,13 +1049,15 @@ public struct FlowDatabaseSnapshot: Codable, Sendable {
         sessions = try c.decodeIfPresent([FocusSession].self, forKey: .sessions) ?? []
         milestones = try c.decodeIfPresent([CountdownMilestone].self, forKey: .milestones) ?? []
         scratchpadEntries = try c.decodeIfPresent([ScratchpadEntry].self, forKey: .scratchpadEntries) ?? []
+        microHabits = try c.decodeIfPresent([MicroHabitItem].self, forKey: .microHabits) ?? []
+        taskTemplates = try c.decodeIfPresent([TaskTemplateItem].self, forKey: .taskTemplates) ?? []
         preferences = try c.decodeIfPresent(TimerPreferences.self, forKey: .preferences) ?? TimerPreferences()
         activeTimer = try c.decodeIfPresent(ActiveTimerSnapshot.self, forKey: .activeTimer) ?? ActiveTimerSnapshot()
         categories = try c.decodeIfPresent([String].self, forKey: .categories) ?? ["核心专注", "专业精读", "方案设计", "日常事务"]
     }
 }
 
-// MARK: - Smart Conflict-Free Timeblock Scheduler
+// MARK: - Smart Conflict-Free Timeblock Scheduler & Overlap / Overdue Rollover Engine
 
 public enum SmartAutoScheduler {
     public struct BusyInterval: Equatable {
@@ -891,6 +1072,38 @@ public enum SmartAutoScheduler {
         public func overlaps(start s: Date, end e: Date) -> Bool {
             s < end && e > start
         }
+    }
+
+    /// Returns incomplete tasks whose due date is strictly earlier than the start of `reference` day.
+    public static func overdueTasks(
+        in tasks: [TaskItem],
+        reference: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [TaskItem] {
+        tasks.filter { $0.isOverdue(reference: reference, calendar: calendar) }
+    }
+
+    /// Checks if a time range `[startAt, endAt]` conflicts with any existing TimeBlock (excluding `excludingBlockId`)
+    /// or non-all-day SystemCalendarEventSummary, returning the title of the first conflicting item.
+    public static func firstConflictTitle(
+        startAt: Date,
+        endAt: Date,
+        excludingBlockId: UUID? = nil,
+        existingBlocks: [TimeBlock],
+        systemEvents: [SystemCalendarEventSummary]
+    ) -> String? {
+        guard endAt > startAt else { return nil }
+        for other in existingBlocks where other.id != excludingBlockId {
+            if startAt < other.endAt && endAt > other.startAt {
+                return other.title
+            }
+        }
+        for sysEv in systemEvents where !sysEv.isAllDay {
+            if startAt < sysEv.endAt && endAt > sysEv.startAt {
+                return sysEv.title
+            }
+        }
+        return nil
     }
 
     public static func buildSmartSchedule(
@@ -1034,7 +1247,7 @@ public enum FlowExportFormatter {
         var lines: [String] = [
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
-            "PRODID:-//Anymoice//Flow iOS v0.5//CN",
+            "PRODID:-//Anymoice//Flow iOS v0.6//CN",
             "CALSCALE:GREGORIAN",
             "METHOD:PUBLISH"
         ]
@@ -1054,12 +1267,13 @@ public enum FlowExportFormatter {
         }
 
         for session in sessions where session.durationSeconds >= 60 {
+            let tag = session.isManualEntry ? "[补录专注]" : "[实专注]"
             lines.append("BEGIN:VEVENT")
             lines.append("UID:session-\(session.id.uuidString)@flow.anymoice.com")
             lines.append("DTSTAMP:\(stamp)")
             lines.append("DTSTART:\(utcFormatter.string(from: session.startedAt))")
             lines.append("DTEND:\(utcFormatter.string(from: session.endedAt))")
-            lines.append("SUMMARY:[实专注] \(escapeICS(session.taskTitleSnapshot))")
+            lines.append("SUMMARY:\(tag) \(escapeICS(session.taskTitleSnapshot))")
             lines.append("CATEGORIES:\(escapeICS(session.categorySnapshot))")
             if !session.reflectionNote.isEmpty {
                 lines.append("DESCRIPTION:\(escapeICS(session.reflectionNote))")
@@ -1074,7 +1288,7 @@ public enum FlowExportFormatter {
     public static func generateCSV(sessions: [FocusSession]) -> String {
         let iso = ISO8601DateFormatter()
         var rows: [String] = [
-            "SessionID,TaskTitle,Category,Mode,Status,StartedAt,EndedAt,DurationMinutes,Rating,ReflectionNote"
+            "SessionID,TaskTitle,Category,Mode,Status,StartedAt,EndedAt,DurationMinutes,Rating,IsManualEntry,ReflectionNote"
         ]
         for s in sessions {
             let mins = String(format: "%.1f", Double(s.durationSeconds) / 60.0)
@@ -1089,6 +1303,7 @@ public enum FlowExportFormatter {
                 iso.string(from: s.endedAt),
                 mins,
                 ratingStr,
+                s.isManualEntry ? "true" : "false",
                 escapeCSV(s.reflectionNote)
             ].joined(separator: ",")
             rows.append(row)

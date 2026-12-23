@@ -7,6 +7,7 @@ import ActivityKit
 struct FlowWidgetsBundle: WidgetBundle {
     var body: some Widget {
         FlowTodayFocusWidget()
+        FlowHeatmapGridWidget()
         FlowMilestoneCountdownWidget()
         FlowFocusLiveActivity()
         FlowFocusControlWidget()
@@ -37,6 +38,11 @@ struct FlowWidgetEntry: TimelineEntry {
 }
 
 struct FlowWidgetProvider: TimelineProvider {
+    private static let sampleHeatmap: [Int] = (0..<105).map { idx in
+        if idx % 7 == 5 { return 0 }
+        return (idx * 3 + 1) % 5
+    }
+
     func placeholder(in context: Context) -> FlowWidgetEntry {
         FlowWidgetEntry(
             date: Date(),
@@ -49,7 +55,10 @@ struct FlowWidgetProvider: TimelineProvider {
                 milestoneTitle: "阶段性核心冲刺节点",
                 milestoneDaysRemaining: 45,
                 milestoneTargetDateText: "2027.02.06",
-                todayCulturalSubtitle: "农历冬月十五"
+                todayCulturalSubtitle: "农历冬月十五",
+                streakDays: 7,
+                activeDaysInWindow: 42,
+                recentHeatmapLevels: Self.sampleHeatmap
             )
         )
     }
@@ -246,7 +255,106 @@ private struct FlowTodayWidgetEntryView: View {
     }
 }
 
-// MARK: - 2. Monochrome Milestone Countdown Widget
+// MARK: - 2. v0.6.0 Monochrome Focus Heatmap Grid Widget (Small 7-Week / Medium 15-Week)
+
+struct FlowHeatmapGridWidget: Widget {
+    let kind: String = "FlowHeatmapGridWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: FlowWidgetProvider()) { entry in
+            FlowHeatmapWidgetEntryView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Flow 专注热力点阵")
+        .description("以极简 5 级黑白点阵在主屏幕展示近 7 周或近 15 周的心流连续性与 Streak 天数。")
+        .supportedFamilies([
+            .systemSmall,
+            .systemMedium
+        ])
+    }
+}
+
+private struct FlowHeatmapWidgetEntryView: View {
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var colorScheme
+    let entry: FlowWidgetEntry
+
+    private func cellColor(for level: Int) -> Color {
+        let base = colorScheme == .dark ? Color.white : Color.black
+        switch level {
+        case 0: return base.opacity(colorScheme == .dark ? 0.10 : 0.06)
+        case 1: return base.opacity(0.24)
+        case 2: return base.opacity(0.46)
+        case 3: return base.opacity(0.72)
+        default: return base.opacity(0.95)
+        }
+    }
+
+    private func paddedLevels(count: Int) -> [Int] {
+        let raw = entry.snapshot.recentHeatmapLevels
+        if raw.count >= count {
+            return Array(raw.suffix(count))
+        }
+        return Array(repeating: 0, count: count - raw.count) + raw
+    }
+
+    var body: some View {
+        let isMedium = (family == .systemMedium)
+        let columnsCount = isMedium ? 15 : 7
+        let cellCount = columnsCount * 7
+        let cells = paddedLevels(count: cellCount)
+        let cellSize: CGFloat = isMedium ? 11.5 : 11.0
+        let cellSpacing: CGFloat = isMedium ? 4.0 : 3.5
+        let rows = Array(repeating: GridItem(.fixed(cellSize), spacing: cellSpacing), count: 7)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(isMedium ? "FLOW · 近 15 周心流点阵" : "FLOW 热力")
+                    .font(.caption2.weight(.bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 3) {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text("\(entry.snapshot.streakDays)天")
+                        .font(.caption2.monospacedDigit().weight(.bold))
+                }
+                .foregroundStyle(.primary)
+            }
+
+            LazyHGrid(rows: rows, spacing: cellSpacing) {
+                ForEach(Array(cells.enumerated()), id: \.offset) { _, lv in
+                    RoundedRectangle(cornerRadius: 2.6, style: .continuous)
+                        .fill(cellColor(for: lv))
+                        .frame(width: cellSize, height: cellSize)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+
+            if isMedium {
+                HStack {
+                    Text("今日已专注 \(entry.snapshot.todayFocusMinutes) 分钟")
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    HStack(spacing: 3) {
+                        ForEach(0..<5, id: \.self) { lv in
+                            RoundedRectangle(cornerRadius: 1.8)
+                                .fill(cellColor(for: lv))
+                                .frame(width: 7.5, height: 7.5)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 3. Monochrome Milestone Countdown Widget
 
 struct FlowMilestoneCountdownWidget: Widget {
     let kind: String = "FlowMilestoneCountdownWidget"
@@ -315,7 +423,7 @@ private struct FlowMilestoneWidgetView: View {
     }
 }
 
-// MARK: - 3. Dynamic Island & Lock Screen Live Activity (ActivityKit)
+// MARK: - 4. Interactive Dynamic Island & Lock Screen Live Activity (Zero-Unlock Pause/Resume & Complete)
 
 struct FlowFocusLiveActivity: Widget {
     var body: some WidgetConfiguration {
@@ -338,19 +446,34 @@ struct FlowFocusLiveActivity: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(context.state.taskTitle)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-
+                    VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("\(context.state.category) · 第 \(context.state.cycleIndex)/\(context.state.totalCycles) 轮")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(context.attributes.modeLabel)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(context.state.taskTitle)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Text("\(context.state.category) · 第 \(context.state.cycleIndex)/\(context.state.totalCycles) 轮")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 6)
+
+                            HStack(spacing: 8) {
+                                Button(intent: PauseResumeLiveActivityIntent()) {
+                                    Image(systemName: context.state.isPaused ? "play.fill" : "pause.fill")
+                                        .font(.caption.weight(.bold))
+                                        .frame(width: 28, height: 28)
+                                }
+                                .buttonStyle(.bordered)
+
+                                Button(intent: CompleteLiveActivityPhaseIntent()) {
+                                    Image(systemName: context.state.isBreakPhase ? "forward.end.fill" : "checkmark")
+                                        .font(.caption.weight(.bold))
+                                        .frame(width: 28, height: 28)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.primary)
+                            }
                         }
                     }
                     .padding(.top, 2)
@@ -374,7 +497,7 @@ private struct LockScreenLiveActivityBanner: View {
     let modeLabel: String
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Circle()
@@ -395,12 +518,29 @@ private struct LockScreenLiveActivityBanner: View {
                     .foregroundStyle(.secondary)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            LiveTimerText(state: state, font: .system(size: 28, weight: .light).monospacedDigit())
+            LiveTimerText(state: state, font: .system(size: 24, weight: .light).monospacedDigit())
+
+            HStack(spacing: 6) {
+                Button(intent: PauseResumeLiveActivityIntent()) {
+                    Image(systemName: state.isPaused ? "play.fill" : "pause.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.bordered)
+
+                Button(intent: CompleteLiveActivityPhaseIntent()) {
+                    Image(systemName: state.isBreakPhase ? "forward.end.fill" : "checkmark")
+                        .font(.caption.weight(.bold))
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.primary)
+            }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 13)
     }
 }
 
