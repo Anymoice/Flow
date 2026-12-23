@@ -9,13 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS 26+ Runner (Compiles with latest iOS 26 / iOS 27 Liquid Glass SDK)"
+        description: "macOS Runner (Selects newest installed Xcode 26+ / 27 SDK)"
         required: false
-        default: "macos-26-intel"
+        default: "macos-15-intel"
         type: choice
         options:
-          - macos-26-intel
           - macos-15-intel
+          - macos-26-intel
           - macos-latest
 
 permissions:
@@ -27,12 +27,13 @@ env:
 jobs:
   build-ipa:
     name: Build Unsigned Flow.ipa (v0.3 Liquid Glass & 120fps Edition)
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 15
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Select Latest Installed Apple Xcode (Xcode 27 / Xcode 26.6+ SDK)
+      - name: Select Latest Installed Apple Xcode (Xcode 26.3+ / 27 SDK)
         run: |
           echo "=== Installed Xcode Toolchains on Runner ==="
           ls -d /Applications/Xcode*.app || true
@@ -79,7 +80,7 @@ jobs:
             fi
           fi
 
-      - name: Build Flow & FlowWidgets Schemes (Unsigned arm64 · iOS 26/27 SDK)
+      - name: Build Flow & FlowWidgets Schemes (Unsigned arm64 · iOS 26+ Liquid Glass SDK)
         run: |
           set -o pipefail
           run_xcodebuild() {
@@ -91,8 +92,13 @@ jobs:
               -configuration Release \
               -sdk iphoneos \
               -derivedDataPath build \
+              -jobs 2 \
               ARCHS=arm64 \
               ONLY_ACTIVE_ARCH=NO \
+              SWIFT_COMPILATION_MODE=singlefile \
+              SWIFT_OPTIMIZATION_LEVEL=-Osize \
+              COMPILER_INDEX_STORE_ENABLE=NO \
+              DEBUG_INFORMATION_FORMAT=dwarf \
               CODE_SIGN_IDENTITY="" \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGNING_ALLOWED=NO \

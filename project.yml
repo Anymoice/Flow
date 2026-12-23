@@ -9,6 +9,10 @@ settings:
     MARKETING_VERSION: "0.3.0"
     CURRENT_PROJECT_VERSION: "3"
     TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_COMPILATION_MODE: singlefile
+    SWIFT_OPTIMIZATION_LEVEL: "-Osize"
+    COMPILER_INDEX_STORE_ENABLE: NO
+    DEBUG_INFORMATION_FORMAT: dwarf
 targets:
   Flow:
     type: application

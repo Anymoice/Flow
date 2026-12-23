@@ -79,6 +79,33 @@ struct AnalyticsView: View {
         }
     }
 
+    private struct FlatWeekTrendItem: Identifiable {
+        let id: String
+        let weekdayLabel: String
+        let minutes: Int
+        let series: String
+    }
+
+    private var flatTrendItems: [FlatWeekTrendItem] {
+        var items: [FlatWeekTrendItem] = []
+        items.reserveCapacity(snapshot.weeklyComparison.count * 2)
+        for pt in snapshot.weeklyComparison {
+            items.append(FlatWeekTrendItem(
+                id: "prev-\(pt.dayIndex)",
+                weekdayLabel: pt.weekdayLabel,
+                minutes: pt.previousWeekMinutes,
+                series: "前 7 天"
+            ))
+            items.append(FlatWeekTrendItem(
+                id: "cur-\(pt.dayIndex)",
+                weekdayLabel: pt.weekdayLabel,
+                minutes: pt.currentWeekMinutes,
+                series: "近 7 天"
+            ))
+        }
+        return items
+    }
+
     private var weekOverWeekTrendCard: some View {
         let diff = snapshot.currentWeekTotalMinutes - snapshot.previousWeekTotalMinutes
         let diffLabel: String
@@ -100,49 +127,20 @@ struct AnalyticsView: View {
                     .foregroundStyle(diff >= 0 ? .primary : .secondary)
             }
 
-            Chart {
-                ForEach(snapshot.weeklyComparison) { pt in
-                    LineMark(
-                        x: .value("日期", pt.weekdayLabel),
-                        y: .value("分钟", pt.previousWeekMinutes),
-                        series: .value("周期", "前 7 天")
-                    )
-                    .foregroundStyle(Color.secondary.opacity(0.45))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-                    .interpolationMethod(.catmullRom)
-
-                    AreaMark(
-                        x: .value("日期", pt.weekdayLabel),
-                        y: .value("分钟", pt.currentWeekMinutes),
-                        series: .value("周期", "近 7 天")
-                    )
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [Color.primary.opacity(0.20), Color.primary.opacity(0.01)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .interpolationMethod(.catmullRom)
-
-                    LineMark(
-                        x: .value("日期", pt.weekdayLabel),
-                        y: .value("分钟", pt.currentWeekMinutes),
-                        series: .value("周期", "近 7 天")
-                    )
-                    .foregroundStyle(Color.primary)
-                    .lineStyle(StrokeStyle(lineWidth: 2.2))
-                    .interpolationMethod(.catmullRom)
-
-                    PointMark(
-                        x: .value("日期", pt.weekdayLabel),
-                        y: .value("分钟", pt.currentWeekMinutes)
-                    )
-                    .foregroundStyle(Color.primary)
-                    .symbolSize(24)
-                }
+            Chart(flatTrendItems) { item in
+                LineMark(
+                    x: .value("日期", item.weekdayLabel),
+                    y: .value("分钟", item.minutes)
+                )
+                .foregroundStyle(by: .value("周期", item.series))
+                .interpolationMethod(.catmullRom)
             }
-            .frame(height: 152)
+            .chartForegroundStyleScale([
+                "近 7 天": Color.primary,
+                "前 7 天": Color.secondary.opacity(0.45)
+            ])
+            .chartLegend(.hidden)
+            .frame(height: 148)
 
             HStack(spacing: 16) {
                 HStack(spacing: 5) {
