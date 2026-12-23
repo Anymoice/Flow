@@ -9,14 +9,18 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS Runner (Selects newest installed Xcode 26+ / 27 SDK)"
+        description: "macOS Runner (macos-26-intel starts in 1s with native Xcode 26.6 Liquid Glass SDK)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-26-intel"
         type: choice
         options:
-          - macos-15-intel
           - macos-26-intel
+          - macos-15-intel
           - macos-latest
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -27,13 +31,13 @@ env:
 jobs:
   build-ipa:
     name: Build Unsigned Flow.ipa (v0.3 Liquid Glass & 120fps Edition)
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Select Latest Installed Apple Xcode (Xcode 26.3+ / 27 SDK)
+      - name: Select Latest Installed Apple Xcode (Xcode 26.6+ / 27 Liquid Glass SDK)
         run: |
           echo "=== Installed Xcode Toolchains on Runner ==="
           ls -d /Applications/Xcode*.app || true
@@ -80,7 +84,7 @@ jobs:
             fi
           fi
 
-      - name: Build Flow & FlowWidgets Schemes (Unsigned arm64 · iOS 26+ Liquid Glass SDK)
+      - name: Build Flow & FlowWidgets Schemes (Low-RAM Parallel Singlefile · iOS 26+ SDK)
         run: |
           set -o pipefail
           run_xcodebuild() {
