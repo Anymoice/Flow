@@ -98,7 +98,6 @@ struct ContentView: View {
         if #available(iOS 26.1, *) {
             baseTabView
                 .tabBarMinimizeBehavior(.onScrollDown)
-                .applyiOS27TabBarPlacementIfAvailable()
                 .tabViewBottomAccessory(isEnabled: showAccessoryMiniTimer) {
                     LiquidGlassMiniTimerAccessory()
                 }
@@ -143,20 +142,6 @@ struct ContentView: View {
     }
 }
 
-private extension View {
-    @ViewBuilder
-    func applyiOS27TabBarPlacementIfAvailable() -> some View {
-        #if compiler(>=6.3)
-        if #available(iOS 27.0, *) {
-            self.defaultTabBarPlacement(.tabBar)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-}
 
 /// Native iOS 26 / iOS 27 TabViewBottomAccessory content using a leaf-only TimelineView so zero sibling views redraw.
 private struct LiquidGlassMiniTimerAccessory: View {
