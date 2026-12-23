@@ -1,9 +1,11 @@
 # Xcode & build outputs
 build/
 DerivedData/
+Flow.xcodeproj/
 *.xcodeproj/project.xcworkspace/
 *.xcodeproj/xcuserdata/
 xcuserdata/
 Payload/
 *.ipa
 .DS_Store
+.gemini/
