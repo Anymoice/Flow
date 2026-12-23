@@ -7,7 +7,7 @@ public enum FlowTheme {
     /// Primary monochrome ink accent (Obsidian black in Light Mode, Pure snow white in Dark Mode via Asset Catalog)
     public static let accent = Color("AccentColor")
 
-    /// Foreground color placed on top of primary monochrome filled buttons
+    /// Foreground color placed on top of primary monochrome filled surfaces
     public static var invertedForeground: Color {
         #if canImport(UIKit)
         return Color(uiColor: .systemBackground)
@@ -17,11 +17,19 @@ public enum FlowTheme {
     }
 
     /// Subtle Apple semantic accents for status indicators & multi-series charts
+    #if canImport(UIKit)
     public static let inkBlue = Color(uiColor: .systemBlue)
     public static let coral = Color(uiColor: .systemRed)
     public static let emerald = Color(uiColor: .systemGreen)
     public static let amber = Color(uiColor: .systemOrange)
     public static let slate = Color(uiColor: .systemIndigo)
+    #else
+    public static let inkBlue = Color.blue
+    public static let coral = Color.red
+    public static let emerald = Color.green
+    public static let amber = Color.orange
+    public static let slate = Color.indigo
+    #endif
 
     public static func categoryColor(_ category: String) -> Color {
         switch category {
@@ -82,6 +90,75 @@ public enum FlowTheme {
             return "\(hrs) 小时"
         }
         return "\(hrs) 小时 \(rem) 分"
+    }
+}
+
+// MARK: - iOS 26 / iOS 27 Native Liquid Glass Component Wrappers
+
+public struct FlowGlassGroup<Content: View>: View {
+    public var spacing: CGFloat?
+    @ViewBuilder public var content: () -> Content
+
+    public init(spacing: CGFloat? = 12, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    public var body: some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+public extension View {
+    /// Applies Apple's native Liquid Glass surface on iOS 26 / iOS 27+, with clean grouped background fallback on earlier iOS.
+    @ViewBuilder
+    func flowGlassCard(cornerRadius: CGFloat = 14, interactive: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        } else {
+            #if canImport(UIKit)
+            self.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            #else
+            self.background(.regularMaterial, in: shape)
+            #endif
+        }
+    }
+
+    /// Applies Apple's native Liquid Glass capsule pill on iOS 26 / iOS 27+.
+    @ViewBuilder
+    func flowGlassCapsule(interactive: Bool = false) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
+        } else {
+            self.background(.regularMaterial, in: Capsule())
+        }
+    }
+
+    /// Applies Apple's native `.glassProminent` button style on iOS 26 / iOS 27+.
+    @ViewBuilder
+    func flowProminentButtonStyle() -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.buttonStyle(.glassProminent)
+        } else {
+            self.buttonStyle(.borderedProminent)
+        }
+    }
+
+    /// Applies Apple's native `.glass` secondary button style on iOS 26 / iOS 27+.
+    @ViewBuilder
+    func flowGlassButtonStyle() -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.buttonStyle(.glass)
+        } else {
+            self.buttonStyle(.bordered)
+        }
     }
 }
 

@@ -4,28 +4,43 @@ import CoreSpotlight
 
 @main
 struct FlowApp: App {
-    @StateObject private var store = FlowStore()
+    @State private var store: FlowStore = FlowStore()
+    @State private var biometricLock: BiometricLockService = BiometricLockService.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environmentObject(store)
+                .environment(store)
+                .environment(biometricLock)
                 .tint(FlowTheme.accent)
                 .preferredColorScheme(store.preferredColorScheme)
                 .task {
                     try? Tips.configure([
                         .displayFrequency(.immediate)
                     ])
+                    if store.preferences.biometricLockEnabled {
+                        biometricLock.lockIfNeeded(enabled: true)
+                        _ = await biometricLock.unlock()
+                    }
                 }
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     store.handleSpotlightContinuation(activity)
                 }
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .active {
+                    switch newPhase {
+                    case .active:
                         store.handleSceneBecameActive()
-                    } else if newPhase == .background {
-                        store.saveToDisk()
+                        if store.preferences.biometricLockEnabled && biometricLock.isLocked {
+                            Task { _ = await biometricLock.unlock() }
+                        }
+                    case .background:
+                        store.handleSceneEnteredBackground()
+                        if store.preferences.biometricLockEnabled {
+                            biometricLock.lockIfNeeded(enabled: true)
+                        }
+                    default:
+                        break
                     }
                 }
         }

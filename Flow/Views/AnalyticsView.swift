@@ -3,168 +3,169 @@ import UIKit
 import Charts
 
 struct AnalyticsView: View {
-    @EnvironmentObject private var store: FlowStore
+    @Environment(FlowStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
+
     @State private var selectedRange: AnalyticsRange = .month
     @State private var inspectedHour: Int?
-    @State private var posterImage: Image?
+    @State private var snapshot: AnalyticsDashboardSnapshot = .empty
+    @State private var showingExportSheet = false
 
-    private var validAllSessions: [FocusSession] {
-        AnalyticsEngine.validSessions(
-            from: store.sessions,
-            minimumValidMinutes: store.preferences.minimumValidMinutes
-        )
-    }
-
-    private var rangedSessions: [FocusSession] {
-        AnalyticsEngine.filterSessions(
-            validAllSessions,
-            in: selectedRange,
-            referenceDate: store.now
-        )
-    }
-
-    private var totalMinutesInRange: Int {
-        Int(round(Double(rangedSessions.reduce(0) { $0 + $1.durationSeconds }) / 60.0))
-    }
-
-    private var completionRateText: String {
-        let allInRange = AnalyticsEngine.filterSessions(store.sessions, in: selectedRange, referenceDate: store.now)
-        guard !allInRange.isEmpty else { return "100%" }
-        let completedCount = allInRange.filter { $0.status == .completed }.count
-        let pct = Int(round(Double(completedCount) / Double(allInRange.count) * 100.0))
-        return "\(pct)%"
-    }
-
-    private var hourlyBuckets: [HourlyFocusBucket] {
-        AnalyticsEngine.hourlyDistribution(sessions: rangedSessions)
-    }
-
-    private var categoryStats: [CategoryFocusStat] {
-        AnalyticsEngine.categoryBreakdown(sessions: rangedSessions)
-    }
-
-    private var heatmapCells: [HeatmapDayCell] {
-        AnalyticsEngine.heatmapGrid(sessions: validAllSessions, referenceDate: store.now, daysCount: 84)
-    }
-
-    private var calibrationRows: [TaskCalibrationRow] {
-        AnalyticsEngine.taskCalibration(
-            tasks: store.tasks,
-            sessions: validAllSessions,
-            focusMinutesPerPomodoro: store.preferences.focusMinutes
-        )
+    private var memoKey: String {
+        "\(store.dataRevision)-\(selectedRange.rawValue)"
     }
 
     var body: some View {
         NavigationStack {
-            analyticsScrollBody
-                .background(Color(uiColor: .systemGroupedBackground))
-                .navigationTitle("专注统计")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        exportToolbarMenu
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Picker("统计周期", selection: $selectedRange) {
+                        ForEach(AnalyticsRange.allCases) { range in
+                            Text(range.rawValue).tag(range)
+                        }
                     }
-                }
-                .onAppear { refreshSharePoster() }
-                .onChange(of: selectedRange) { _, _ in refreshSharePoster() }
-                .onChange(of: store.sessions.count) { _, _ in refreshSharePoster() }
-        }
-    }
+                    .pickerStyle(.segmented)
 
-    private var analyticsScrollBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("统计周期", selection: $selectedRange) {
-                    ForEach(AnalyticsRange.allCases) { range in
-                        Text(range.rawValue).tag(range)
+                    kpiGridSection
+                    weekOverWeekTrendCard
+                    heatmapCardSection
+                    categoryBreakdownCardSection
+                    hourlyInteractiveChartSection
+                    calibrationCardSection
+                }
+                .padding(16)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("专注统计")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingExportSheet = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
                     }
+                    .accessibilityLabel("导出周报 PDF、海报与统计表")
                 }
-                .pickerStyle(.segmented)
-
-                kpiGridSection
-                heatmapCardSection
-                categoryBreakdownCardSection
-                hourlyInteractiveChartSection
-                calibrationCardSection
             }
-            .padding(16)
+            .task(id: memoKey) {
+                recomputeSnapshot()
+            }
+            .sheet(isPresented: $showingExportSheet) {
+                AnalyticsExportSheet(
+                    selectedRange: selectedRange,
+                    snapshot: snapshot
+                )
+            }
         }
     }
 
-    private var icsExportURL: URL? {
-        let content = FlowExportFormatter.generateICS(blocks: store.timeBlocks, sessions: validAllSessions)
-        return writeTemporaryExportFile(fileName: "Flow-Schedule.ics", contents: content)
-    }
-
-    private var csvExportURL: URL? {
-        let content = FlowExportFormatter.generateCSV(sessions: validAllSessions)
-        return writeTemporaryExportFile(fileName: "Flow-Sessions.csv", contents: content)
-    }
-
-    private var exportToolbarMenu: some View {
-        Menu {
-            if let poster = posterImage {
-                ShareLink(item: poster, preview: SharePreview("Flow 专注战报", image: poster)) {
-                    Label("分享黑白极简专注海报", systemImage: "photo")
-                }
-            }
-            if let url = icsExportURL {
-                ShareLink(item: url) {
-                    Label("导出标准日历文件 (.ics)", systemImage: "calendar")
-                }
-            }
-            if let url = csvExportURL {
-                ShareLink(item: url) {
-                    Label("导出统计明细表 (.csv)", systemImage: "tablecells")
-                }
-            }
-        } label: {
-            Image(systemName: "square.and.arrow.up")
-        }
-    }
-
-    @MainActor private func refreshSharePoster() {
-        let peak = AnalyticsEngine.peakFocusWindowLabel(from: hourlyBuckets)
-        let card = FocusReportPosterCard(
-            userName: store.profile.displayName,
-            rangeTitle: selectedRange.rawValue,
-            totalDurationText: FlowTheme.formatDurationMinutes(totalMinutesInRange),
-            sessionCount: rangedSessions.count,
-            peakWindow: peak,
-            topCategory: categoryStats.first?.category ?? "核心专注"
+    private func recomputeSnapshot() {
+        snapshot = AnalyticsEngine.buildDashboardSnapshot(
+            tasks: store.tasks,
+            allSessions: store.sessions,
+            range: selectedRange,
+            minimumValidMinutes: store.preferences.minimumValidMinutes,
+            focusMinutesPerPomodoro: store.preferences.focusMinutes
         )
-        let renderer = ImageRenderer(content: card)
-        renderer.scale = 3.0
-        if let uiImage = renderer.uiImage {
-            posterImage = Image(uiImage: uiImage)
-        }
-    }
-
-    private func writeTemporaryExportFile(fileName: String, contents: String) -> URL? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-        do {
-            try contents.write(to: url, atomically: true, encoding: .utf8)
-            return url
-        } catch {
-            return nil
-        }
     }
 
     private var kpiGridSection: some View {
-        let peakLabel = AnalyticsEngine.peakFocusWindowLabel(from: hourlyBuckets)
         let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
         return LazyVGrid(columns: columns, spacing: 12) {
-            KPICard(title: "累计专注时长", value: FlowTheme.formatDurationMinutes(totalMinutesInRange))
-            KPICard(title: "有效专注会话", value: "\(rangedSessions.count) 次")
-            KPICard(title: "专注完成率", value: completionRateText)
-            KPICard(title: "黄金心流时段", value: peakLabel)
+            KPICard(title: "累计专注时长", value: FlowTheme.formatDurationMinutes(snapshot.totalMinutesInRange))
+            KPICard(title: "连续专注 Streak", value: "\(snapshot.currentStreakDays) 天 (最高 \(snapshot.bestStreakDays))")
+            KPICard(title: "有效会话 / 完成率", value: "\(snapshot.sessionCountInRange) 次 · \(snapshot.completionRateText)")
+            KPICard(title: "黄金心流 · 均分", value: "\(snapshot.peakWindowLabel) · \(snapshot.averageRatingText)")
         }
+    }
+
+    private var weekOverWeekTrendCard: some View {
+        let diff = snapshot.currentWeekTotalMinutes - snapshot.previousWeekTotalMinutes
+        let diffLabel: String
+        if diff > 0 {
+            diffLabel = "较前7天 +\(diff) 分钟"
+        } else if diff < 0 {
+            diffLabel = "较前7天 \(diff) 分钟"
+        } else {
+            diffLabel = "与前7天持平"
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("近 7 天 vs 前 7 天趋势")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(diffLabel)
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(diff >= 0 ? .primary : .secondary)
+            }
+
+            Chart {
+                ForEach(snapshot.weeklyComparison) { pt in
+                    LineMark(
+                        x: .value("日期", pt.weekdayLabel),
+                        y: .value("分钟", pt.previousWeekMinutes),
+                        series: .value("周期", "前 7 天")
+                    )
+                    .foregroundStyle(Color.secondary.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    .interpolationMethod(.catmullRom)
+
+                    AreaMark(
+                        x: .value("日期", pt.weekdayLabel),
+                        y: .value("分钟", pt.currentWeekMinutes),
+                        series: .value("周期", "近 7 天")
+                    )
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color.primary.opacity(0.20), Color.primary.opacity(0.01)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .interpolationMethod(.catmullRom)
+
+                    LineMark(
+                        x: .value("日期", pt.weekdayLabel),
+                        y: .value("分钟", pt.currentWeekMinutes),
+                        series: .value("周期", "近 7 天")
+                    )
+                    .foregroundStyle(Color.primary)
+                    .lineStyle(StrokeStyle(lineWidth: 2.2))
+                    .interpolationMethod(.catmullRom)
+
+                    PointMark(
+                        x: .value("日期", pt.weekdayLabel),
+                        y: .value("分钟", pt.currentWeekMinutes)
+                    )
+                    .foregroundStyle(Color.primary)
+                    .symbolSize(24)
+                }
+            }
+            .frame(height: 152)
+
+            HStack(spacing: 16) {
+                HStack(spacing: 5) {
+                    Capsule().fill(Color.primary).frame(width: 14, height: 3)
+                    Text("近 7 天 (\(FlowTheme.formatDurationMinutes(snapshot.currentWeekTotalMinutes)))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 5) {
+                    Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 14, height: 2)
+                    Text("前 7 天 (\(FlowTheme.formatDurationMinutes(snapshot.previousWeekTotalMinutes)))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(14)
+        .flowGlassCard(cornerRadius: 16)
     }
 
     private var heatmapCardSection: some View {
         let rows = Array(repeating: GridItem(.fixed(15), spacing: 5), count: 7)
-        let activeDays = heatmapCells.filter { $0.minutes > 0 }.count
+        let activeDays = snapshot.heatmapCells.filter { $0.minutes > 0 }.count
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("近 12 周专注热力图")
@@ -177,7 +178,7 @@ struct AnalyticsView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(rows: rows, spacing: 5) {
-                    ForEach(heatmapCells) { cell in
+                    ForEach(snapshot.heatmapCells) { cell in
                         RoundedRectangle(cornerRadius: 3.5)
                             .fill(FlowTheme.heatmapColor(level: cell.intensityLevel, colorScheme: colorScheme))
                             .frame(width: 15, height: 15)
@@ -205,7 +206,7 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .flowGlassCard(cornerRadius: 16)
     }
 
     private var categoryBreakdownCardSection: some View {
@@ -213,14 +214,14 @@ struct AnalyticsView: View {
             Text("分类投入占比")
                 .font(.subheadline.weight(.semibold))
 
-            if categoryStats.isEmpty {
+            if snapshot.categoryStats.isEmpty {
                 Text("当前周期暂无专注记录")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 16)
             } else {
                 HStack(spacing: 16) {
-                    Chart(categoryStats) { item in
+                    Chart(snapshot.categoryStats) { item in
                         SectorMark(
                             angle: .value("分钟", item.minutes),
                             innerRadius: .ratio(0.64),
@@ -232,7 +233,7 @@ struct AnalyticsView: View {
                     .frame(width: 128, height: 128)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(categoryStats) { stat in
+                        ForEach(snapshot.categoryStats) { stat in
                             HStack(spacing: 8) {
                                 Circle()
                                     .fill(FlowTheme.categoryColor(stat.category))
@@ -253,27 +254,28 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .flowGlassCard(cornerRadius: 16)
     }
 
     private var hourlyInteractiveChartSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let buckets = snapshot.hourlyBuckets
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("24 小时专注分布")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if let hr = inspectedHour, hr >= 0 && hr < hourlyBuckets.count {
-                    Text(String(format: "%02d:00 · 累计 %d 分钟", hr, hourlyBuckets[hr].minutes))
+                if let hr = inspectedHour, hr >= 0 && hr < buckets.count {
+                    Text(String(format: "%02d:00 · 累计 %d 分钟", hr, buckets[hr].minutes))
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.primary)
                 } else {
-                    Text("按住图表滑动可检视单小时数据")
+                    Text("按住图表滑动检视单小时数据")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Chart(hourlyBuckets) { bucket in
+            Chart(buckets) { bucket in
                 BarMark(
                     x: .value("小时", bucket.hour),
                     y: .value("分钟", bucket.minutes)
@@ -307,7 +309,7 @@ struct AnalyticsView: View {
             .frame(height: 156)
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .flowGlassCard(cornerRadius: 16)
     }
 
     private var calibrationCardSection: some View {
@@ -321,12 +323,12 @@ struct AnalyticsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if calibrationRows.isEmpty {
+            if snapshot.calibrationRows.isEmpty {
                 Text("完成绑定待办的专注后，这里会自动计算预估偏差。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(calibrationRows.prefix(6)) { row in
+                ForEach(snapshot.calibrationRows.prefix(6)) { row in
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text(row.title)
@@ -353,7 +355,7 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .flowGlassCard(cornerRadius: 16)
     }
 }
 
@@ -367,23 +369,135 @@ private struct KPICard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.headline.monospacedDigit())
+                .font(.subheadline.monospacedDigit().weight(.bold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.75)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .flowGlassCard(cornerRadius: 14)
     }
 }
 
-/// Monochrome high-design poster card rendered via native SwiftUI ImageRenderer
+/// On-demand export center: renders 3x Poster & A4 PDF ONLY when opened so switching to the Analytics tab is 0ms instant!
+private struct AnalyticsExportSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let selectedRange: AnalyticsRange
+    let snapshot: AnalyticsDashboardSnapshot
+
+    @State private var posterImage: Image?
+    @State private var pdfReportURL: URL?
+    @State private var icsFileURL: URL?
+    @State private var csvFileURL: URL?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("A4 矢量黑白复盘报告与分享战报") {
+                    if let pdfURL = pdfReportURL {
+                        ShareLink(item: pdfURL) {
+                            Label("导出 A4 专注复盘报告 (.pdf)", systemImage: "doc.richtext")
+                        }
+                    } else {
+                        HStack {
+                            Label("正在生成 A4 PDF 报告…", systemImage: "doc.richtext")
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+
+                    if let poster = posterImage {
+                        ShareLink(item: poster, preview: SharePreview("Flow 专注战报", image: poster)) {
+                            Label("分享黑白极简专注海报 (.png)", systemImage: "photo")
+                        }
+                    }
+                }
+
+                Section("开放标准数据格式") {
+                    if let url = icsFileURL {
+                        ShareLink(item: url) {
+                            Label("导出 Apple 日历标准文件 (.ics)", systemImage: "calendar")
+                        }
+                    }
+                    if let url = csvFileURL {
+                        ShareLink(item: url) {
+                            Label("导出 Numbers / Excel 明细表 (.csv)", systemImage: "tablecells")
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("导出与分享")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task {
+                prepareExportArtifactsOnDemand()
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    @MainActor
+    private func prepareExportArtifactsOnDemand() {
+        let validAll = AnalyticsEngine.validSessions(
+            from: store.sessions,
+            minimumValidMinutes: store.preferences.minimumValidMinutes
+        )
+
+        pdfReportURL = PDFReportService.generateA4Report(
+            profile: store.profile,
+            rangeTitle: selectedRange.rawValue,
+            snapshot: snapshot,
+            milestones: store.milestones,
+            recentSessions: validAll
+        )
+
+        let card = FocusReportPosterCard(
+            userName: store.profile.displayName,
+            rangeTitle: selectedRange.rawValue,
+            totalDurationText: FlowTheme.formatDurationMinutes(snapshot.totalMinutesInRange),
+            sessionCount: snapshot.sessionCountInRange,
+            streakDays: snapshot.currentStreakDays,
+            peakWindow: snapshot.peakWindowLabel,
+            topCategory: snapshot.categoryStats.first?.category ?? "核心专注"
+        )
+        let renderer = ImageRenderer(content: card)
+        renderer.scale = 3.0
+        if let uiImage = renderer.uiImage {
+            posterImage = Image(uiImage: uiImage)
+        }
+
+        let icsText = FlowExportFormatter.generateICS(blocks: store.timeBlocks, sessions: validAll)
+        icsFileURL = writeTempFile(name: "Flow-Schedule.ics", text: icsText)
+
+        let csvText = FlowExportFormatter.generateCSV(sessions: validAll)
+        csvFileURL = writeTempFile(name: "Flow-Sessions.csv", text: csvText)
+    }
+
+    private func writeTempFile(name: String, text: String) -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            return nil
+        }
+    }
+}
+
 private struct FocusReportPosterCard: View {
     let userName: String
     let rangeTitle: String
     let totalDurationText: String
     let sessionCount: Int
+    let streakDays: Int
     let peakWindow: String
     let topCategory: String
 
@@ -415,12 +529,20 @@ private struct FocusReportPosterCard: View {
                     .foregroundStyle(.white)
             }
 
-            HStack(spacing: 20) {
+            HStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("专注轮次")
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.6))
                     Text("\(sessionCount) 次")
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("连续天数")
+                        .font(.caption2)
+                        .foregroundStyle(Color.white.opacity(0.6))
+                    Text("\(streakDays) 天")
                         .font(.subheadline.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.white)
                 }
@@ -442,13 +564,13 @@ private struct FocusReportPosterCard: View {
                 }
             }
 
-            Text("Built with Apple Native SwiftUI · Flow v0.2")
+            Text("Built with Apple Native Liquid Glass SwiftUI · Flow v0.3")
                 .font(.caption2)
                 .foregroundStyle(Color.white.opacity(0.45))
                 .padding(.top, 4)
         }
         .padding(24)
-        .frame(width: 340)
+        .frame(width: 350)
         .background(Color(white: 0.06), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

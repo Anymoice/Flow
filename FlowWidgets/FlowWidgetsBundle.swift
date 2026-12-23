@@ -1,16 +1,18 @@
 import WidgetKit
 import SwiftUI
+import AppIntents
 import ActivityKit
 
 @main
 struct FlowWidgetsBundle: WidgetBundle {
     var body: some Widget {
         FlowTodayFocusWidget()
+        FlowMilestoneCountdownWidget()
         FlowFocusLiveActivity()
     }
 }
 
-// MARK: - 1. Home Screen & Lock Screen Native WidgetKit Widgets
+// MARK: - 1. Interactive Home Screen & Lock Screen Today Focus Widget
 
 struct FlowWidgetEntry: TimelineEntry {
     let date: Date
@@ -26,7 +28,10 @@ struct FlowWidgetProvider: TimelineProvider {
                 dailyGoalMinutes: 150,
                 pendingTasksCount: 3,
                 completedTasksToday: 2,
-                topTaskTitle: "梳理核心章节知识框架"
+                topTaskTitle: "梳理核心章节知识框架",
+                milestoneTitle: "阶段性核心冲刺节点",
+                milestoneDaysRemaining: 45,
+                milestoneTargetDateText: "2027.02.06"
             )
         )
     }
@@ -52,8 +57,8 @@ struct FlowTodayFocusWidget: Widget {
             FlowTodayWidgetEntryView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("Flow 今日心流")
-        .description("在主屏幕或锁屏查看今日专注目标完成度与首要待办。")
+        .configurationDisplayName("Flow 交互式心流")
+        .description("直接在桌面勾选完成首要待办、一键启动番茄钟并追踪今日目标。")
         .supportedFamilies([
             .systemSmall,
             .systemMedium,
@@ -97,12 +102,21 @@ private struct FlowTodayWidgetEntryView: View {
             }
 
         case .systemMedium:
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("FLOW")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1.3)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("FLOW")
+                            .font(.caption2.weight(.bold))
+                            .tracking(1.3)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(intent: ToggleFocusWidgetIntent()) {
+                            Label(entry.snapshot.isFocusing ? "暂停" : "专注", systemImage: entry.snapshot.isFocusing ? "pause.fill" : "play.fill")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.primary)
+                    }
 
                     Text("\(entry.snapshot.todayFocusMinutes) 分钟")
                         .font(.title2.monospacedDigit().weight(.bold))
@@ -110,7 +124,7 @@ private struct FlowTodayWidgetEntryView: View {
                     ProgressView(value: progress)
                         .tint(.primary)
 
-                    Text("目标 \(entry.snapshot.dailyGoalMinutes) 分钟 · 待办 \(entry.snapshot.pendingTasksCount) 项")
+                    Text("目标 \(entry.snapshot.dailyGoalMinutes)分 · 待办 \(entry.snapshot.pendingTasksCount)项")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -118,9 +132,19 @@ private struct FlowTodayWidgetEntryView: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("当前焦点", systemImage: "checklist")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Label("首要待办", systemImage: "checklist")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if entry.snapshot.pendingTasksCount > 0 {
+                            Button(intent: CompleteTopTaskWidgetIntent()) {
+                                Image(systemName: "checkmark.circle")
+                                    .font(.subheadline)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
 
                     Text(entry.snapshot.topTaskTitle)
                         .font(.footnote.weight(.medium))
@@ -128,9 +152,17 @@ private struct FlowTodayWidgetEntryView: View {
 
                     Spacer(minLength: 0)
 
-                    Text("今日已完成 \(entry.snapshot.completedTasksToday) 项")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    if let msTitle = entry.snapshot.milestoneTitle,
+                       let msDays = entry.snapshot.milestoneDaysRemaining {
+                        Text("\(msTitle) · \(msDays >= 0 ? "D-\(msDays)" : "D+\(abs(msDays))")")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("今日已完成 \(entry.snapshot.completedTasksToday) 项")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -143,16 +175,18 @@ private struct FlowTodayWidgetEntryView: View {
                         .tracking(1.2)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Image(systemName: "timer")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Button(intent: ToggleFocusWidgetIntent()) {
+                        Image(systemName: entry.snapshot.isFocusing ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.title3)
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Spacer(minLength: 2)
 
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("\(entry.snapshot.todayFocusMinutes)")
-                        .font(.system(size: 30, weight: .bold).monospacedDigit())
+                        .font(.system(size: 28, weight: .bold).monospacedDigit())
                     Text("分钟")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -161,16 +195,94 @@ private struct FlowTodayWidgetEntryView: View {
                 ProgressView(value: progress)
                     .tint(.primary)
 
-                Text(entry.snapshot.topTaskTitle)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if entry.snapshot.pendingTasksCount > 0 {
+                        Button(intent: CompleteTopTaskWidgetIntent()) {
+                            Image(systemName: "circle")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text(entry.snapshot.topTaskTitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }
 }
 
-// MARK: - 2. Dynamic Island & Lock Screen Live Activity (ActivityKit)
+// MARK: - 2. Monochrome Milestone Countdown Widget
+
+struct FlowMilestoneCountdownWidget: Widget {
+    let kind: String = "FlowMilestoneCountdownWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: FlowWidgetProvider()) { entry in
+            FlowMilestoneWidgetView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Flow 目标倒数日")
+        .description("以极简黑白排版在桌面或锁屏展示核心目标节点倒计时。")
+        .supportedFamilies([
+            .systemSmall,
+            .accessoryRectangular
+        ])
+    }
+}
+
+private struct FlowMilestoneWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: FlowWidgetEntry
+
+    var body: some View {
+        let title = entry.snapshot.milestoneTitle ?? "在 Flow 设置目标节点"
+        let days = entry.snapshot.milestoneDaysRemaining ?? 0
+        let dayText = days >= 0 ? "D-\(days)" : "D+\(abs(days))"
+
+        switch family {
+        case .accessoryRectangular:
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: "flag.checkered")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Text("\(dayText) 天 · 今日专注 \(entry.snapshot.todayFocusMinutes)分")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+        default:
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: "flag.checkered")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let dt = entry.snapshot.milestoneTargetDateText {
+                        Text(dt)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 2)
+
+                Text(dayText)
+                    .font(.system(size: 32, weight: .bold).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+            }
+        }
+    }
+}
+
+// MARK: - 3. Dynamic Island & Lock Screen Live Activity (ActivityKit)
 
 struct FlowFocusLiveActivity: Widget {
     var body: some WidgetConfiguration {

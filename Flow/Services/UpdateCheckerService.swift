@@ -1,6 +1,9 @@
 import Foundation
+#if canImport(Observation)
+import Observation
+#endif
 
-public struct GitHubReleaseAssetInfo: Codable, Equatable {
+public struct GitHubReleaseAssetInfo: Codable, Equatable, Sendable {
     public let name: String
     public let size: Int
     public let browserDownloadURL: String
@@ -17,7 +20,7 @@ public struct GitHubReleaseAssetInfo: Codable, Equatable {
     }
 }
 
-public struct GitHubReleaseResponse: Codable, Equatable {
+public struct GitHubReleaseResponse: Codable, Equatable, Sendable {
     public let tagName: String
     public let name: String?
     public let body: String?
@@ -43,7 +46,7 @@ public struct GitHubReleaseResponse: Codable, Equatable {
     }
 }
 
-public enum UpdateCheckStatus: Equatable {
+public enum UpdateCheckStatus: Equatable, Sendable {
     case idle
     case checking
     case upToDate(latestTag: String, releaseURL: String)
@@ -52,11 +55,12 @@ public enum UpdateCheckStatus: Equatable {
 }
 
 @MainActor
-public final class UpdateCheckerService: ObservableObject {
+@Observable
+public final class UpdateCheckerService {
     public static let shared = UpdateCheckerService()
 
-    @Published public private(set) var status: UpdateCheckStatus = .idle
-    @Published public private(set) var lastCheckedAt: Date?
+    public private(set) var status: UpdateCheckStatus = .idle
+    public private(set) var lastCheckedAt: Date?
 
     public let repoOwner = "Anymoice"
     public let repoName = "Flow"
@@ -65,11 +69,11 @@ public final class UpdateCheckerService: ObservableObject {
     private init() {}
 
     public var currentAppVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.2.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.3.0"
     }
 
     public var currentBuildNumber: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "2"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "3"
     }
 
     public func checkLatestRelease() async {

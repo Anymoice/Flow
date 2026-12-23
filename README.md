@@ -1,20 +1,21 @@
-# Flow (v0.2 Apple Native Ecosystem Edition)
+# Flow — Apple Liquid Glass Native Focus & Timeblocking (iOS / iPadOS)
 
-**Flow** 是一款遵循 Apple Human Interface Guidelines 打造的纯原生 iOS / iPadOS 效率与心流管理应用（支持 iOS 17.0+），采用极简黑白深浅自适应设计语言，将 **待办清单、日历 24 小时时间轴、防休眠漂移番茄钟、专注热力图可视化与个人中心** 深度融入苹果原生系统生态。
+**Flow (`v0.3.0`)** 是一款专为 **iPhone 与 iPad** 打造的极简黑白高质感待办、24h 日历时间块与抗漂移番茄心流工具。全系基于苹果最新 **iOS 26 / iOS 27 SDK (Liquid Glass)** 原生控件构建，并采用 **Swift `@Observable` 零轮询架构** 实现 120fps ProMotion 丝滑响应。
 
-仓库地址：https://github.com/Anymoice/Flow
+## v0.3.0 核心升级
 
-## v0.2 全新苹果原生特性
-
-- **黑白极简双模式图标与自适应主题**：内置浅色（Light）、深色（Dark）与系统染色（Tinted）三套 1024px 精密计时几何桌面图标，应用内支持跟随系统 / 浅色 / 深色一键切换。
-- **SwiftData 原生数据库 + iCloud 云盘备份**：升级为苹果官方 `SwiftData`（`@Model`）持久化引擎（自动兼容迁移 v0.1 数据），并接入原生 `.fileExporter` / `.fileImporter` 直连系统“文件”App 与 iCloud Drive。
-- **ActivityKit 灵动岛、锁屏实时活动与 WidgetKit 小组件**：内置 `FlowWidgets` 原生扩展，开启专注后自动在灵动岛与锁屏渲染系统级倒计时，并提供主屏幕与锁屏圆形目标进度小组件。
-- **EventKit 系统日历与提醒事项双向联动**：24 小时实时红线时间轴直接叠加显示 iPhone 原生日历日程，支持将时间块一键写入系统日历，以及从系统“提醒事项”批量导入待办并回写完成状态。
-- **AVAudioEngine 原生实时合成白噪音与锁屏媒体控制**：纯算法实时合成深沉褐噪音、细雨粉红噪与 400Hz 阿尔法波（零音频文件体积膨胀），支持后台播放与系统控制中心 / 锁屏媒体面板直接暂停或继续。
-- **AppIntents 快捷指令、Siri、操作按钮与 CoreSpotlight**：自动注册“开始专注”、“新建待办”、“播报今日专注”系统快捷指令（可绑定 iPhone 侧边 Action Button），所有待办自动建立主屏下拉 Spotlight 搜索索引。
-- **全新“我的”页面与 GitHub 在线更新检查**：集成个人专注通行证与未来云账号预绑定架构、基础节律与权限设置，以及直连 GitHub Releases API 的一键版本更新检查与 `.ipa` 直链下载。
-- **原生分享与标准格式导出**：支持 `Swift Charts` 手指滑动十字准星检视、`ImageRenderer` 生成高清黑白专注海报，以及 `ShareLink` 原生导出 `.ics` 日历文件与 `.csv` 统计明细。
-
-## 下载与安装 `.ipa`
-
-每次向 `main` 分支推送代码时，GitHub Actions（`.github/workflows/build-ipa.yml`）都会自动编译主应用与 `FlowWidgets` 小组件扩展，并在仓库 **Releases** 页面发布最新 `Flow.ipa`（支持 Sideloadly、AltStore、SideStore 等个人免费 Apple ID 自签安装）。
+1. **苹果最新 iOS 26 / iOS 27 原生 Liquid Glass 控件**
+   - 编译链路全面切换至 `macos-26-intel` 最新 Xcode 26.6 / 27 SDK（显式关闭 `UIDesignRequiresCompatibility` 旧版兼容层）。
+   - 采用原生 `Tab(...)`、向下滚动自动收缩标签栏 `.tabBarMinimizeBehavior(.onScrollDown)`、原生底部悬浮计时舱 `.tabViewBottomAccessory`、`GlassEffectContainer`、`.glassEffect()`、`.buttonStyle(.glassProminent)` 与 `ToolbarSpacer`。
+2. **120fps 极致流畅度重构**
+   - **零 1Hz 全局重绘**：彻底移除旧版 `ObservableObject` 每秒广播的 `store.now` 定时器，改为精准异步截止唤醒 + 叶节点局部 `TimelineView`，静态表盘采用 `.drawingGroup()` Metal 硬件加速。
+   - **零主线程 I/O 阻塞**：交互操作采用 O(1) 内存瞬时响应 + 350ms 异步防抖落盘，`EventKit` 日历查询移至后台线程，统计面板按 `dataRevision` 记忆化缓存，A4 PDF 与 3x 海报改为按需渲染。
+3. **自然语言智能捕获与手势时间轴**
+   - 支持一句话速记（如 `明天下午3点半 方案推敲 #方案设计 !紧急 3番茄 @每周`）实时解析时间、分类、优先级、番茄数与重复周期，并自动排入 24h 时间轴。
+   - 24h 时间轴支持手指直接上下拖拽改期（15 分钟磁吸触感反馈）、底部手柄拉伸时长、双指捏合缩放密度，以及避开系统日程的一键 **智能排期**。
+4. **艾森豪威尔四象限、重复任务与目标倒数日**
+   - 待办页支持一键切换清单列表与 2×2 四象限矩阵；支持每天/工作日/每周自动滚动生成下一周期任务；顶部置顶重要目标倒数日（同步至桌面与锁屏小组件）。
+5. **横屏常亮桌面时钟、闪念速记与心流星级复盘**
+   - 手机横放或一键进入全屏纯黑常亮桌面时钟（StandBy 风格）；专注途中支持免打断闪念速记并一键转待办；专注完成后支持 1–5 星心流评分与一句话复盘。
+6. **主屏交互式小组件、A4 矢量 PDF 周报与面容 ID 隐私锁**
+   - 桌面小组件支持免打开 App 直接勾选完成首要待办与启动专注；统计页支持周环比双线趋势图与原生 `UIGraphicsPDFRenderer` A4 复盘报告导出；“我的”页新增 Face ID / 密码隐私锁与本地自动快照时光机。

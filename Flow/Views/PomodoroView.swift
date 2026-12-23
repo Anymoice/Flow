@@ -3,29 +3,15 @@ import UIKit
 import TipKit
 
 struct PomodoroView: View {
-    @EnvironmentObject private var store: FlowStore
-    @StateObject private var audioService = AmbientAudioService.shared
+    @Environment(FlowStore.self) private var store
     @State private var showingTaskPicker = false
-    @State private var showingSoundPopover = false
+    @State private var showingScratchpadSheet = false
 
     private let liveActivityTip = FocusLiveActivityTip()
 
     private var boundTask: TaskItem? {
         guard let tid = store.activeTimer.selectedTaskId else { return nil }
         return store.tasks.first { $0.id == tid }
-    }
-
-    private var ringProgress: CGFloat {
-        let timer = store.activeTimer
-        if timer.mode == .stopwatch && !timer.phase.isBreak {
-            let elapsed = Double(timer.currentElapsedSeconds(at: store.now))
-            let unit = Double(max(60, store.preferences.focusMinutes * 60))
-            return CGFloat((elapsed.truncatingRemainder(dividingBy: unit)) / unit)
-        }
-        guard timer.plannedDurationSeconds > 0 else { return 0 }
-        let rem = Double(timer.remainingSeconds(at: store.now))
-        let total = Double(timer.plannedDurationSeconds)
-        return CGFloat(max(0.0, min(1.0, 1.0 - (rem / total))))
     }
 
     var body: some View {
@@ -48,14 +34,23 @@ struct PomodoroView: View {
                         .padding(.horizontal, 24)
                     }
 
-                    taskBindingButton
+                    taskBindingCapsuleButton
 
-                    monochromeChronographDial
-                        .padding(.vertical, 6)
+                    // Leaf-scoped TimelineView inside ChronographLiveDialView prevents parent ScrollView redraws!
+                    ChronographLiveDialView(
+                        activeTimer: store.activeTimer,
+                        focusUnitMinutes: store.preferences.focusMinutes,
+                        liveActivityEnabled: store.preferences.liveActivityEnabled,
+                        boundTask: boundTask,
+                        completedPomodoros: boundTask.map { store.completedPomodorosCount(for: $0.id) } ?? 0
+                    )
+                    .padding(.vertical, 6)
 
                     statusAndCycleRow
 
-                    nativeControlButtons
+                    nativeLiquidGlassControlButtons
+
+                    quickUtilityPillsRow
 
                     ambientAudioControlStrip
 
@@ -68,56 +63,71 @@ struct PomodoroView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if store.preferences.liveActivityEnabled {
-                        Label("灵动岛就绪", systemImage: "iphone")
-                            .labelStyle(.iconOnly)
-                            .foregroundStyle(.secondary)
+                    Button {
+                        store.isDeskClockPresented = true
+                    } label: {
+                        Image(systemName: "rectangle.landscape.rotate")
                     }
+                    .accessibilityLabel("横屏桌面常亮时钟")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Section("白噪音音色（AVAudioEngine 原生合成）") {
-                            Picker("环境音", selection: Binding(
-                                get: { store.preferences.ambientPreset },
-                                set: { store.setAmbientPreset($0) }
-                            )) {
-                                ForEach(AmbientSoundPreset.allCases) { preset in
-                                    Label(preset.label, systemImage: preset.symbolName)
-                                        .tag(preset)
-                                }
-                            }
-                        }
-
-                        Section("快速切换单轮时长") {
-                            ForEach([15, 25, 35, 45, 60], id: \.self) { mins in
-                                Button {
-                                    var prefs = store.preferences
-                                    prefs.focusMinutes = mins
-                                    store.updatePreferences(prefs)
-                                } label: {
-                                    HStack {
-                                        Text("\(mins) 分钟")
-                                        if store.preferences.focusMinutes == mins {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                                .disabled(store.activeTimer.phase != .idle)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: store.preferences.ambientPreset == .off ? "waveform.circle" : "waveform.circle.fill")
-                    }
+                    focusPresetAndSoundMenu
                 }
             }
             .sheet(isPresented: $showingTaskPicker) {
                 FocusTaskPickerSheet()
-                    .environmentObject(store)
+            }
+            .sheet(isPresented: $showingScratchpadSheet) {
+                FocusScratchpadSheet()
             }
         }
     }
 
-    private var taskBindingButton: some View {
+    private var focusPresetAndSoundMenu: some View {
+        Menu {
+            Section("白噪音音色（AVAudioEngine 原生合成）") {
+                Picker("环境音", selection: Binding(
+                    get: { store.preferences.ambientPreset },
+                    set: { store.setAmbientPreset($0) }
+                )) {
+                    ForEach(AmbientSoundPreset.allCases) { preset in
+                        Label(preset.label, systemImage: preset.symbolName)
+                            .tag(preset)
+                    }
+                }
+            }
+
+            Section("快速切换单轮时长") {
+                ForEach([15, 25, 35, 45, 60], id: \.self) { mins in
+                    Button {
+                        var prefs = store.preferences
+                        prefs.focusMinutes = mins
+                        store.updatePreferences(prefs)
+                    } label: {
+                        HStack {
+                            Text("\(mins) 分钟")
+                            if store.preferences.focusMinutes == mins {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .disabled(store.activeTimer.phase != .idle)
+                }
+            }
+
+            Divider()
+
+            Button {
+                store.isDeskClockPresented = true
+            } label: {
+                Label("开启全屏常亮桌面时钟", systemImage: "deskclock")
+            }
+        } label: {
+            Image(systemName: store.preferences.ambientPreset == .off ? "waveform.circle" : "waveform.circle.fill")
+        }
+    }
+
+    private var taskBindingCapsuleButton: some View {
         Button {
             showingTaskPicker = true
         } label: {
@@ -126,7 +136,7 @@ struct PomodoroView: View {
                     .fill(Color.primary)
                     .frame(width: 7, height: 7)
 
-                Text(boundTask?.title ?? "即兴专注 · 完成后可归属任务")
+                Text(boundTask?.title ?? "即兴专注 · 完成后可评分归属")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -137,75 +147,10 @@ struct PomodoroView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-            )
+            .flowGlassCapsule(interactive: true)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 20)
-    }
-
-    private var monochromeChronographDial: some View {
-        let displaySeconds = store.activeTimer.remainingSeconds(at: store.now)
-        return ZStack {
-            // 60 monochrome watch graduation ticks
-            Canvas { context, size in
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let outerR = size.width / 2 - 2
-                for tick in 0..<60 {
-                    let isMajor = (tick % 5 == 0)
-                    let angle = Double(tick) * (2.0 * Double.pi / 60.0)
-                    let innerR = outerR - (isMajor ? 10 : 5)
-                    var p = Path()
-                    p.move(to: CGPoint(x: center.x + CGFloat(cos(angle)) * innerR, y: center.y + CGFloat(sin(angle)) * innerR))
-                    p.addLine(to: CGPoint(x: center.x + CGFloat(cos(angle)) * outerR, y: center.y + CGFloat(sin(angle)) * outerR))
-                    context.stroke(
-                        p,
-                        with: .color(Color.primary.opacity(isMajor ? 0.28 : 0.10)),
-                        style: StrokeStyle(lineWidth: isMajor ? 1.6 : 1.0, lineCap: .round)
-                    )
-                }
-            }
-
-            Circle()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 11)
-                .padding(20)
-
-            Circle()
-                .trim(from: 0, to: ringProgress)
-                .stroke(
-                    Color.primary,
-                    style: StrokeStyle(lineWidth: 11, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-                .padding(20)
-                .animation(.linear(duration: 0.35), value: ringProgress)
-
-            VStack(spacing: 8) {
-                Text(store.activeTimer.phase.title.uppercased())
-                    .font(.caption.weight(.semibold))
-                    .tracking(1.2)
-                    .foregroundStyle(.secondary)
-
-                Text(FlowTheme.formatClock(displaySeconds))
-                    .font(.system(size: 54, weight: .light, design: .default).monospacedDigit())
-                    .foregroundStyle(.primary)
-
-                if let task = boundTask {
-                    Text("\(task.category) · \(store.completedPomodorosCount(for: task.id))/\(task.estimatedPomodoros) 番茄")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(store.preferences.liveActivityEnabled ? "灵动岛与锁屏实时同步中" : "时间戳抗休眠漂移引擎")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(28)
-        }
-        .frame(width: 284, height: 284)
     }
 
     private var statusAndCycleRow: some View {
@@ -224,104 +169,126 @@ struct PomodoroView: View {
         }
     }
 
-    @ViewBuilder
-    private var nativeControlButtons: some View {
-        switch store.activeTimer.phase {
-        case .idle:
-            Button {
-                store.startTimerPhase()
-            } label: {
-                Label("开始专注", systemImage: "play.fill")
-                    .font(.headline)
-                    .foregroundStyle(FlowTheme.invertedForeground)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    private var nativeLiquidGlassControlButtons: some View {
+        FlowGlassGroup(spacing: 14) {
+            switch store.activeTimer.phase {
+            case .idle:
+                Button {
+                    store.startTimerPhase()
+                } label: {
+                    Label("开始专注", systemImage: "play.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .flowProminentButtonStyle()
+                .controlSize(.large)
+                .padding(.horizontal, 32)
+
+            case .focusing:
+                HStack(spacing: 12) {
+                    Button {
+                        store.pauseTimer()
+                    } label: {
+                        Label("暂停", systemImage: "pause.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .flowGlassButtonStyle()
+                    .controlSize(.large)
+
+                    Button {
+                        store.finishOrStopActiveTimer(markCompleted: true)
+                    } label: {
+                        Label("完成本轮", systemImage: "checkmark")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .flowProminentButtonStyle()
+                    .controlSize(.large)
+                }
+                .padding(.horizontal, 28)
+
+            case .paused:
+                HStack(spacing: 12) {
+                    Button {
+                        store.resumeTimer()
+                    } label: {
+                        Label("继续", systemImage: "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .flowProminentButtonStyle()
+                    .controlSize(.large)
+
+                    Button(role: .destructive) {
+                        store.finishOrStopActiveTimer(markCompleted: false)
+                    } label: {
+                        Label("结束", systemImage: "xmark")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .flowGlassButtonStyle()
+                    .controlSize(.large)
+                }
+                .padding(.horizontal, 28)
+
+            case .shortBreak, .longBreak:
+                HStack(spacing: 12) {
+                    Button {
+                        store.pauseTimer()
+                    } label: {
+                        Label("暂停休息", systemImage: "pause.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .flowGlassButtonStyle()
+                    .controlSize(.large)
+
+                    Button {
+                        store.skipBreak()
+                    } label: {
+                        Label("跳过休息", systemImage: "forward.end.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .flowProminentButtonStyle()
+                    .controlSize(.large)
+                }
+                .padding(.horizontal, 28)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 32)
+        }
+    }
 
-        case .focusing:
-            HStack(spacing: 12) {
+    private var quickUtilityPillsRow: some View {
+        let pendingNotesCount = store.scratchpadEntries.filter { !$0.convertedToTask }.count
+        return FlowGlassGroup(spacing: 10) {
+            HStack(spacing: 10) {
                 Button {
-                    store.pauseTimer()
+                    showingScratchpadSheet = true
                 } label: {
-                    Label("暂停", systemImage: "pause.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    Label(
+                        pendingNotesCount > 0 ? "闪念速记 (\(pendingNotesCount))" : "闪念速记",
+                        systemImage: "note.text.badge.plus"
+                    )
+                    .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.plain)
+                .flowGlassButtonStyle()
 
                 Button {
-                    store.finishOrStopActiveTimer(markCompleted: true)
+                    store.isDeskClockPresented = true
                 } label: {
-                    Label("完成本轮", systemImage: "checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FlowTheme.invertedForeground)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    Label("常亮桌面钟", systemImage: "deskclock")
+                        .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.plain)
+                .flowGlassButtonStyle()
             }
-            .padding(.horizontal, 28)
-
-        case .paused:
-            HStack(spacing: 12) {
-                Button {
-                    store.resumeTimer()
-                } label: {
-                    Label("继续", systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FlowTheme.invertedForeground)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    store.finishOrStopActiveTimer(markCompleted: false)
-                } label: {
-                    Label("放弃本轮", systemImage: "xmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FlowTheme.coral)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 28)
-
-        case .shortBreak, .longBreak:
-            HStack(spacing: 12) {
-                Button {
-                    store.pauseTimer()
-                } label: {
-                    Label("暂停休息", systemImage: "pause.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    store.skipBreak()
-                } label: {
-                    Label("跳过休息", systemImage: "forward.end.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(FlowTheme.invertedForeground)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 28)
         }
     }
 
@@ -362,7 +329,7 @@ struct PomodoroView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .flowGlassCard(cornerRadius: 16)
         .padding(.horizontal, 20)
     }
 
@@ -385,24 +352,36 @@ struct PomodoroView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .flowGlassCard(cornerRadius: 12)
             } else {
                 ForEach(todayList.prefix(5)) { session in
-                    HStack {
-                        Circle()
-                            .fill(Color.primary)
-                            .frame(width: 6, height: 6)
-                        Text(session.taskTitleSnapshot)
-                            .font(.footnote.weight(.medium))
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(max(1, Int(round(Double(session.durationSeconds) / 60.0)))) 分钟")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Circle()
+                                .fill(Color.primary)
+                                .frame(width: 6, height: 6)
+                            Text(session.taskTitleSnapshot)
+                                .font(.footnote.weight(.medium))
+                                .lineLimit(1)
+                            Spacer()
+                            if let rating = session.focusRating {
+                                Text(String(repeating: "★", count: rating))
+                                    .font(.caption2)
+                            }
+                            Text("\(max(1, Int(round(Double(session.durationSeconds) / 60.0)))) 分钟")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        if !session.reflectionNote.isEmpty {
+                            Text(session.reflectionNote)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 14)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11))
+                    .flowGlassCard(cornerRadius: 12)
                 }
             }
         }
@@ -410,8 +389,199 @@ struct PomodoroView: View {
     }
 }
 
+/// Isolated 1Hz dial view: static watch ticks are drawn once in a non-ticking background layer,
+/// while TimelineView updates ONLY the trim arc and digits when the timer is actively running!
+private struct ChronographLiveDialView: View {
+    let activeTimer: ActiveTimerSnapshot
+    let focusUnitMinutes: Int
+    let liveActivityEnabled: Bool
+    let boundTask: TaskItem?
+    let completedPomodoros: Int
+
+    private var isTicking: Bool {
+        activeTimer.phase == .focusing || activeTimer.phase.isBreak
+    }
+
+    var body: some View {
+        ZStack {
+            StaticWatchTicksCanvas()
+                .drawingGroup()
+
+            Circle()
+                .stroke(Color.primary.opacity(0.08), lineWidth: 11)
+                .padding(20)
+
+            if isTicking {
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    liveRingAndClock(at: context.date)
+                }
+            } else {
+                liveRingAndClock(at: Date())
+            }
+        }
+        .frame(width: 284, height: 284)
+    }
+
+    @ViewBuilder
+    private func liveRingAndClock(at referenceDate: Date) -> some View {
+        let displaySeconds = activeTimer.remainingSeconds(at: referenceDate)
+        let progress = computeProgress(at: referenceDate)
+
+        Circle()
+            .trim(from: 0, to: progress)
+            .stroke(
+                Color.primary,
+                style: StrokeStyle(lineWidth: 11, lineCap: .round)
+            )
+            .rotationEffect(.degrees(-90))
+            .padding(20)
+
+        VStack(spacing: 8) {
+            Text(activeTimer.phase.title.uppercased())
+                .font(.caption.weight(.semibold))
+                .tracking(1.2)
+                .foregroundStyle(.secondary)
+
+            Text(FlowTheme.formatClock(displaySeconds))
+                .font(.system(size: 54, weight: .light, design: .default).monospacedDigit())
+                .foregroundStyle(.primary)
+                .contentTransition(.numericText())
+
+            if let task = boundTask {
+                Text("\(task.category) · \(completedPomodoros)/\(task.estimatedPomodoros) 番茄")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(liveActivityEnabled ? "灵动岛与锁屏实时同步" : "零轮询时间戳抗休眠引擎")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(28)
+    }
+
+    private func computeProgress(at now: Date) -> CGFloat {
+        if activeTimer.mode == .stopwatch && !activeTimer.phase.isBreak {
+            let elapsed = Double(activeTimer.currentElapsedSeconds(at: now))
+            let unit = Double(max(60, focusUnitMinutes * 60))
+            return CGFloat((elapsed.truncatingRemainder(dividingBy: unit)) / unit)
+        }
+        guard activeTimer.plannedDurationSeconds > 0 else { return 0 }
+        let rem = Double(activeTimer.remainingSeconds(at: now))
+        let total = Double(activeTimer.plannedDurationSeconds)
+        return CGFloat(max(0.0, min(1.0, 1.0 - (rem / total))))
+    }
+}
+
+private struct StaticWatchTicksCanvas: View {
+    var body: some View {
+        Canvas { context, size in
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let outerR = size.width / 2 - 2
+            for tick in 0..<60 {
+                let isMajor = (tick % 5 == 0)
+                let angle = Double(tick) * (2.0 * Double.pi / 60.0)
+                let innerR = outerR - (isMajor ? 10 : 5)
+                var p = Path()
+                p.move(to: CGPoint(x: center.x + CGFloat(cos(angle)) * innerR, y: center.y + CGFloat(sin(angle)) * innerR))
+                p.addLine(to: CGPoint(x: center.x + CGFloat(cos(angle)) * outerR, y: center.y + CGFloat(sin(angle)) * outerR))
+                context.stroke(
+                    p,
+                    with: .color(Color.primary.opacity(isMajor ? 0.28 : 0.10)),
+                    style: StrokeStyle(lineWidth: isMajor ? 1.6 : 1.0, lineCap: .round)
+                )
+            }
+        }
+    }
+}
+
+private struct FocusScratchpadSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var noteInput: String = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 10) {
+                        TextField("随手记下突然想到的杂事，专注后再处理…", text: $noteInput)
+                            .submitLabel(.done)
+                            .onSubmit(submitNote)
+                        if !noteInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("记录", action: submitNote)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                } header: {
+                    Text("心流防打断暂存箱")
+                } footer: {
+                    Text("专注途中冒出的临时念头先丢进这里，不打断当前番茄钟；结束后可一键解析转为正式待办。")
+                }
+
+                Section("暂存灵感与杂事") {
+                    if store.scratchpadEntries.isEmpty {
+                        Text("暂存箱为空，保持纯粹心流。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.scratchpadEntries) { item in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.content)
+                                        .font(.subheadline)
+                                        .strikethrough(item.convertedToTask)
+                                        .foregroundStyle(item.convertedToTask ? .secondary : .primary)
+                                    Text(item.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                Spacer()
+                                if item.convertedToTask {
+                                    Text("已转待办")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Button("转待办") {
+                                        store.convertScratchpadToTask(item.id)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .flowGlassButtonStyle()
+                                }
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    store.deleteScratchpadEntry(item.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("闪念速记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func submitNote() {
+        let trimmed = noteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        store.addScratchpadNote(trimmed)
+        noteInput = ""
+    }
+}
+
 private struct FocusTaskPickerSheet: View {
-    @EnvironmentObject private var store: FlowStore
+    @Environment(FlowStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

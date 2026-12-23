@@ -8,6 +8,8 @@ public final class SDTaskRecord {
     public var notes: String
     public var category: String
     public var priorityRaw: String
+    public var recurrenceRaw: String = "none"
+    public var isUrgent: Bool = false
     public var isCompleted: Bool
     public var completedAt: Date?
     public var estimatedPomodoros: Int
@@ -23,6 +25,8 @@ public final class SDTaskRecord {
         self.notes = item.notes
         self.category = item.category
         self.priorityRaw = item.priority.rawValue
+        self.recurrenceRaw = item.recurrence.rawValue
+        self.isUrgent = item.isUrgent
         self.isCompleted = item.isCompleted
         self.completedAt = item.completedAt
         self.estimatedPomodoros = item.estimatedPomodoros
@@ -38,6 +42,8 @@ public final class SDTaskRecord {
         self.notes = item.notes
         self.category = item.category
         self.priorityRaw = item.priority.rawValue
+        self.recurrenceRaw = item.recurrence.rawValue
+        self.isUrgent = item.isUrgent
         self.isCompleted = item.isCompleted
         self.completedAt = item.completedAt
         self.estimatedPomodoros = item.estimatedPomodoros
@@ -56,6 +62,8 @@ public final class SDTaskRecord {
             notes: notes,
             category: category,
             priority: TaskPriority(rawValue: priorityRaw) ?? .medium,
+            recurrence: TaskRecurrenceRule(rawValue: recurrenceRaw) ?? .none,
+            isUrgent: isUrgent,
             isCompleted: isCompleted,
             completedAt: completedAt,
             estimatedPomodoros: estimatedPomodoros,
@@ -126,6 +134,8 @@ public final class SDFocusSessionRecord {
     public var endedAt: Date
     public var durationSeconds: Int
     public var statusRaw: String
+    public var focusRating: Int?
+    public var reflectionNote: String = ""
 
     public init(from session: FocusSession) {
         self.id = session.id
@@ -138,6 +148,8 @@ public final class SDFocusSessionRecord {
         self.endedAt = session.endedAt
         self.durationSeconds = session.durationSeconds
         self.statusRaw = session.status.rawValue
+        self.focusRating = session.focusRating
+        self.reflectionNote = session.reflectionNote
     }
 
     public func update(from session: FocusSession) {
@@ -150,6 +162,8 @@ public final class SDFocusSessionRecord {
         self.endedAt = session.endedAt
         self.durationSeconds = session.durationSeconds
         self.statusRaw = session.status.rawValue
+        self.focusRating = session.focusRating
+        self.reflectionNote = session.reflectionNote
     }
 
     public func toValue() -> FocusSession {
@@ -163,7 +177,9 @@ public final class SDFocusSessionRecord {
             startedAt: startedAt,
             endedAt: endedAt,
             durationSeconds: durationSeconds,
-            status: SessionStatus(rawValue: statusRaw) ?? .completed
+            status: SessionStatus(rawValue: statusRaw) ?? .completed,
+            focusRating: focusRating,
+            reflectionNote: reflectionNote
         )
     }
 }

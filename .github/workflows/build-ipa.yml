@@ -9,14 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS Runner (Intel pool avoids arm64 queue congestion)"
+        description: "macOS 26+ Runner (Compiles with latest iOS 26 / iOS 27 Liquid Glass SDK)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-26-intel"
         type: choice
         options:
-          - macos-15-intel
           - macos-26-intel
-          - macos-15
+          - macos-15-intel
           - macos-latest
 
 permissions:
@@ -24,15 +23,36 @@ permissions:
 
 jobs:
   build-ipa:
-    name: Build Unsigned Flow.ipa (v0.2 Native Edition)
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    name: Build Unsigned Flow.ipa (v0.3 Liquid Glass & 120fps Edition)
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Verify Core Models, Exporters & Analytics Unit Tests
+      - name: Select Latest Installed Apple Xcode (Xcode 27 / Xcode 26.6+ SDK)
         run: |
-          swiftc Flow/Core/Models.swift Flow/Core/AnalyticsEngine.swift Flow/Services/UpdateCheckerService.swift scripts/verify_core.swift -o /tmp/verify_core
+          echo "=== Installed Xcode Toolchains on Runner ==="
+          ls -d /Applications/Xcode*.app || true
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i "beta" | sort -V | tail -n 1 || true)
+          if [ -z "$LATEST_XCODE" ]; then
+            LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -n "$LATEST_XCODE" ] && [ -d "$LATEST_XCODE" ]; then
+            echo "Selecting newest Xcode: $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Verify Core Models, Natural Language Parser, Smart Scheduler & Analytics Tests
+        run: |
+          swiftc \
+            Flow/Core/Models.swift \
+            Flow/Core/AnalyticsEngine.swift \
+            Flow/Services/NaturalLanguageService.swift \
+            Flow/Services/UpdateCheckerService.swift \
+            scripts/verify_core.swift \
+            -o /tmp/verify_core
           /tmp/verify_core
 
       - name: Generate Xcode Project via Prebuilt XcodeGen
@@ -56,7 +76,7 @@ jobs:
             fi
           fi
 
-      - name: Build Flow & FlowWidgets Schemes (Unsigned arm64)
+      - name: Build Flow & FlowWidgets Schemes (Unsigned arm64 · iOS 26/27 SDK)
         run: |
           set -o pipefail
           run_xcodebuild() {
@@ -114,18 +134,18 @@ jobs:
           path: Flow.ipa
           if-no-files-found: error
 
-      - name: Publish Flow.ipa (v0.2.0) to GitHub Releases
+      - name: Publish Flow.ipa (v0.3.0) to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
-            TAG_NAME="v0.2.0"
+            TAG_NAME="v0.3.0"
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" Flow.ipa --clobber
           else
             gh release create "$TAG_NAME" Flow.ipa \
-              --title "Flow ${TAG_NAME} — Apple Native Ecosystem Edition" \
-              --notes "Flow v0.2.0 全面升级纯苹果原生架构：黑白极简深浅自适应桌面图标、SwiftData 原生数据库、ActivityKit 灵动岛与锁屏实时活动、WidgetKit 桌面/锁屏小组件、EventKit 系统日历与提醒事项双向联动、AVAudioEngine 原生合成白噪音、AppIntents 快捷指令与 Siri 支持，以及新增“我的”页面（账号架构、基础设置、GitHub 在线检查更新与 iCloud Drive 文件备份）。"
+              --title "Flow ${TAG_NAME} — Apple Liquid Glass & 120fps Smoothness Edition" \
+              --notes "Flow v0.3.0 全面适配苹果最新 iOS 26 / iOS 27 原生 Liquid Glass 控件与 SDK，并重构为 Swift @Observable 零轮询 120fps 高流畅度架构：支持自然语言智能任务解析与自动排期、24h 时间轴手势拖拽/拉伸/双指缩放与一键智能排期、周期重复待办、艾森豪威尔四象限矩阵、目标倒数日、横屏常亮桌面时钟、专注防打断闪念速记、心流星级复盘、主屏交互式小组件、A4 矢量黑白复盘报告 PDF 导出、面容 ID 隐私锁与本地自动快照时光机。"
           fi

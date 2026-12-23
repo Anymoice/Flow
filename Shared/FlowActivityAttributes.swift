@@ -48,14 +48,23 @@ public struct FlowFocusAttributes: ActivityAttributes {
 }
 #endif
 
-public struct FlowWidgetSummarySnapshot: Codable, Equatable {
-    public static let storageKey = "com.anymoice.flow.widget.summary.v2"
+public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
+    public static let storageKey = "com.anymoice.flow.widget.summary.v3"
+    public static let legacyStorageKey = "com.anymoice.flow.widget.summary.v2"
+    public static let appGroupSuiteName = "group.com.anymoice.flow"
 
     public var todayFocusMinutes: Int
     public var dailyGoalMinutes: Int
     public var pendingTasksCount: Int
     public var completedTasksToday: Int
+    public var topTaskId: UUID?
     public var topTaskTitle: String
+    public var nextTaskTitle: String?
+    public var isFocusing: Bool
+    public var activePhaseTitle: String
+    public var milestoneTitle: String?
+    public var milestoneDaysRemaining: Int?
+    public var milestoneTargetDateText: String?
     public var updatedAt: Date
 
     public init(
@@ -63,28 +72,99 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable {
         dailyGoalMinutes: Int = 150,
         pendingTasksCount: Int = 0,
         completedTasksToday: Int = 0,
+        topTaskId: UUID? = nil,
         topTaskTitle: String = "开启今日第一轮心流",
+        nextTaskTitle: String? = nil,
+        isFocusing: Bool = false,
+        activePhaseTitle: String = "准备专注",
+        milestoneTitle: String? = nil,
+        milestoneDaysRemaining: Int? = nil,
+        milestoneTargetDateText: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.todayFocusMinutes = todayFocusMinutes
         self.dailyGoalMinutes = max(15, dailyGoalMinutes)
         self.pendingTasksCount = pendingTasksCount
         self.completedTasksToday = completedTasksToday
+        self.topTaskId = topTaskId
         self.topTaskTitle = topTaskTitle
+        self.nextTaskTitle = nextTaskTitle
+        self.isFocusing = isFocusing
+        self.activePhaseTitle = activePhaseTitle
+        self.milestoneTitle = milestoneTitle
+        self.milestoneDaysRemaining = milestoneDaysRemaining
+        self.milestoneTargetDateText = milestoneTargetDateText
         self.updatedAt = updatedAt
     }
 
+    private static var sharedDefaults: UserDefaults {
+        UserDefaults(suiteName: appGroupSuiteName) ?? .standard
+    }
+
     public static func load() -> FlowWidgetSummarySnapshot {
-        if let data = UserDefaults.standard.data(forKey: storageKey),
-           let decoded = try? JSONDecoder().decode(FlowWidgetSummarySnapshot.self, from: data) {
-            return decoded
+        let stores: [UserDefaults] = [sharedDefaults, .standard]
+        for store in stores {
+            if let data = store.data(forKey: storageKey),
+               let decoded = try? JSONDecoder().decode(FlowWidgetSummarySnapshot.self, from: data) {
+                return decoded
+            }
+            if let legacyData = store.data(forKey: legacyStorageKey),
+               let decodedLegacy = try? JSONDecoder().decode(FlowWidgetSummarySnapshot.self, from: legacyData) {
+                return decodedLegacy
+            }
         }
         return FlowWidgetSummarySnapshot()
     }
 
     public func save() {
-        if let data = try? JSONEncoder().encode(self) {
-            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        UserDefaults.standard.set(data, forKey: Self.storageKey)
+        if let groupStore = UserDefaults(suiteName: Self.appGroupSuiteName) {
+            groupStore.set(data, forKey: Self.storageKey)
         }
+    }
+}
+
+public enum FlowWidgetActionBridge {
+    public static let completedTaskIdsKey = "com.anymoice.flow.widget.completedTaskIds"
+    public static let toggleFocusRequestedKey = "com.anymoice.flow.widget.toggleFocusRequested"
+
+    private static var store: UserDefaults {
+        UserDefaults(suiteName: FlowWidgetSummarySnapshot.appGroupSuiteName) ?? .standard
+    }
+
+    public static func enqueueCompletedTaskId(_ id: UUID) {
+        var existing = store.stringArray(forKey: completedTaskIdsKey) ?? []
+        let idStr = id.uuidString
+        if !existing.contains(idStr) {
+            existing.append(idStr)
+        }
+        store.set(existing, forKey: completedTaskIdsKey)
+        UserDefaults.standard.set(existing, forKey: completedTaskIdsKey)
+    }
+
+    public static func consumeCompletedTaskIds() -> [UUID] {
+        let groupIds = store.stringArray(forKey: completedTaskIdsKey) ?? []
+        let stdIds = UserDefaults.standard.stringArray(forKey: completedTaskIdsKey) ?? []
+        let merged = Set(groupIds + stdIds)
+        if !merged.isEmpty {
+            store.removeObject(forKey: completedTaskIdsKey)
+            UserDefaults.standard.removeObject(forKey: completedTaskIdsKey)
+        }
+        return merged.compactMap { UUID(uuidString: $0) }
+    }
+
+    public static func requestFocusToggleFromWidget() {
+        store.set(true, forKey: toggleFocusRequestedKey)
+        UserDefaults.standard.set(true, forKey: toggleFocusRequestedKey)
+    }
+
+    public static func consumeFocusToggleRequest() -> Bool {
+        let flag = store.bool(forKey: toggleFocusRequestedKey) || UserDefaults.standard.bool(forKey: toggleFocusRequestedKey)
+        if flag {
+            store.removeObject(forKey: toggleFocusRequestedKey)
+            UserDefaults.standard.removeObject(forKey: toggleFocusRequestedKey)
+        }
+        return flag
     }
 }

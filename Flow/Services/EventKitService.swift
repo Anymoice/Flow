@@ -1,7 +1,8 @@
 import Foundation
 import EventKit
+import Observation
 
-public struct ImportedReminderPayload: Identifiable, Equatable {
+public struct ImportedReminderPayload: Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
     public let notes: String
@@ -10,12 +11,13 @@ public struct ImportedReminderPayload: Identifiable, Equatable {
 }
 
 @MainActor
-public final class EventKitService: ObservableObject {
+@Observable
+public final class EventKitService {
     public static let shared = EventKitService()
 
     private let store = EKEventStore()
-    @Published public private(set) var calendarAuthorized: Bool = false
-    @Published public private(set) var remindersAuthorized: Bool = false
+    public private(set) var calendarAuthorized: Bool = false
+    public private(set) var remindersAuthorized: Bool = false
 
     private init() {
         refreshAuthorizationStatuses()
@@ -23,10 +25,10 @@ public final class EventKitService: ObservableObject {
 
     public func refreshAuthorizationStatuses() {
         let calStatus = EKEventStore.authorizationStatus(for: .event)
-        calendarAuthorized = (calStatus == .fullAccess || calStatus == .authorized)
+        calendarAuthorized = (calStatus == .fullAccess)
 
         let remStatus = EKEventStore.authorizationStatus(for: .reminder)
-        remindersAuthorized = (remStatus == .fullAccess || remStatus == .authorized)
+        remindersAuthorized = (remStatus == .fullAccess)
     }
 
     public func requestCalendarFullAccess() async -> Bool {
@@ -51,31 +53,36 @@ public final class EventKitService: ObservableObject {
         }
     }
 
-    public func fetchEvents(for date: Date) -> [SystemCalendarEventSummary] {
+    /// Off-main-thread non-blocking EventKit query so switching dates on the 24h timeline never drops frames.
+    public func fetchEventsAsync(for date: Date) async -> [SystemCalendarEventSummary] {
         refreshAuthorizationStatuses()
         guard calendarAuthorized else { return [] }
 
-        let cal = Calendar.current
-        let dayStart = cal.startOfDay(for: date)
-        guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
+        let targetDate = date
+        return await Task.detached(priority: .userInitiated) {
+            let workerStore = EKEventStore()
+            let cal = Calendar.current
+            let dayStart = cal.startOfDay(for: targetDate)
+            guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { return [] }
 
-        let predicate = store.predicateForEvents(withStart: dayStart, end: dayEnd, calendars: nil)
-        let ekEvents = store.events(matching: predicate)
+            let predicate = workerStore.predicateForEvents(withStart: dayStart, end: dayEnd, calendars: nil)
+            let ekEvents = workerStore.events(matching: predicate)
 
-        return ekEvents
-            .filter { !($0.notes?.contains("[Flow-Synced]") ?? false) }
-            .map { ev in
-                SystemCalendarEventSummary(
-                    id: ev.eventIdentifier ?? UUID().uuidString,
-                    title: ev.title ?? "系统日程",
-                    calendarTitle: ev.calendar?.title ?? "日历",
-                    startAt: ev.startDate,
-                    endAt: ev.endDate,
-                    isAllDay: ev.isAllDay,
-                    location: ev.location ?? ""
-                )
-            }
-            .sorted { $0.startAt < $1.startAt }
+            return ekEvents
+                .filter { !($0.notes?.contains("[Flow-Synced]") ?? false) }
+                .map { ev in
+                    SystemCalendarEventSummary(
+                        id: ev.eventIdentifier ?? UUID().uuidString,
+                        title: ev.title ?? "系统日程",
+                        calendarTitle: ev.calendar?.title ?? "日历",
+                        startAt: ev.startDate,
+                        endAt: ev.endDate,
+                        isAllDay: ev.isAllDay,
+                        location: ev.location ?? ""
+                    )
+                }
+                .sorted { $0.startAt < $1.startAt }
+        }.value
     }
 
     public func syncTimeBlockToSystemCalendar(_ block: TimeBlock) async throws -> String {

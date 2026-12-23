@@ -3,11 +3,14 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ProfileSettingsView: View {
-    @EnvironmentObject private var store: FlowStore
-    @StateObject private var updater = UpdateCheckerService.shared
-    @StateObject private var eventKit = EventKitService.shared
+    @Environment(FlowStore.self) private var store
+    @Environment(BiometricLockService.self) private var biometricLock
+
+    private let updater = UpdateCheckerService.shared
 
     @State private var showingAccountSheet = false
+    @State private var showingMilestoneSheet = false
+    @State private var showingLocalSnapshotsSheet = false
     @State private var showingBackupExporter = false
     @State private var showingBackupImporter = false
     @State private var showingClearConfirm = false
@@ -17,320 +20,49 @@ struct ProfileSettingsView: View {
     @State private var showingInfoAlert = false
 
     private var totalFocusHoursText: String {
-        let valid = AnalyticsEngine.validSessions(from: store.sessions, minimumValidMinutes: store.preferences.minimumValidMinutes)
+        let valid = AnalyticsEngine.validSessions(
+            from: store.sessions,
+            minimumValidMinutes: store.preferences.minimumValidMinutes
+        )
         let totalMins = Int(round(Double(valid.reduce(0) { $0 + $1.durationSeconds }) / 60.0))
         return FlowTheme.formatDurationMinutes(totalMins)
     }
 
     var body: some View {
+        @Bindable var bindableStore = store
+
         NavigationStack {
             List {
-                // 1. Account & Future Cloud Pass Card
-                Section {
-                    Button {
-                        showingAccountSheet = true
-                    } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.primary.opacity(0.08))
-                                    .frame(width: 56, height: 56)
-                                Image(systemName: store.profile.avatarSymbol)
-                                    .font(.system(size: 28))
-                                    .foregroundStyle(.primary)
-                            }
+                accountPassSection
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Text(store.profile.displayName)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    Text(store.profile.accountStatus.badgeTitle)
-                                        .font(.caption2.weight(.medium))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.primary.opacity(0.09), in: Capsule())
-                                        .foregroundStyle(.secondary)
-                                }
+                appearanceAndLiquidGlassSection(appearanceMode: $bindableStore.appearanceMode)
 
-                                Text(store.profile.motto)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                milestoneAndPrivacySection
 
-                                Text("ID: \(store.profile.flowID) · 累计专注 \(totalFocusHoursText)")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
+                focusAndPomodoroSettingsSection
 
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                } header: {
-                    Text("账号与通行证")
-                } footer: {
-                    Text("当前使用本地 SwiftData 数据库存储；点击卡片可编辑个人档案、预绑定 Apple ID 云同步通行证。")
-                }
+                appleEcosystemPermissionsSection
 
-                // 2. Appearance & Monochrome Icon Showcase
-                Section("外观与黑白双模式图标") {
-                    Picker("界面外观", selection: $store.appearanceMode) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
+                githubUpdateCheckerSection
 
-                    HStack(spacing: 18) {
-                        VStack(spacing: 6) {
-                            FlowMonochromeIconPreview(forceDark: false, size: 58)
-                            Text("浅色图标")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        VStack(spacing: 6) {
-                            FlowMonochromeIconPreview(forceDark: true, size: 58)
-                            Text("深色图标")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("原生自适应桌面图标")
-                                .font(.subheadline.weight(.medium))
-                            Text("已内置 iOS 浅色、深色与系统染色（Tinted）三套 1024px 黑白矢量级图标，随系统桌面自动切换。")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                // 3. Base Pomodoro & Sound Settings
-                Section("专注与基础设置") {
-                    Stepper(
-                        "每日专注目标：\(store.preferences.dailyGoalMinutes) 分钟",
-                        value: Binding(
-                            get: { store.preferences.dailyGoalMinutes },
-                            set: {
-                                var p = store.preferences
-                                p.dailyGoalMinutes = $0
-                                store.updatePreferences(p)
-                            }
-                        ),
-                        in: 30...600,
-                        step: 15
-                    )
-
-                    Stepper(
-                        "单轮番茄时长：\(store.preferences.focusMinutes) 分钟",
-                        value: Binding(
-                            get: { store.preferences.focusMinutes },
-                            set: {
-                                var p = store.preferences
-                                p.focusMinutes = $0
-                                store.updatePreferences(p)
-                            }
-                        ),
-                        in: 5...120,
-                        step: 5
-                    )
-
-                    Stepper(
-                        "短休息 / 长休息：\(store.preferences.shortBreakMinutes) / \(store.preferences.longBreakMinutes) 分钟",
-                        value: Binding(
-                            get: { store.preferences.shortBreakMinutes },
-                            set: {
-                                var p = store.preferences
-                                p.shortBreakMinutes = $0
-                                store.updatePreferences(p)
-                            }
-                        ),
-                        in: 1...30
-                    )
-
-                    Toggle(
-                        "专注完成后自动进入休息",
-                        isOn: Binding(
-                            get: { store.preferences.autoStartBreak },
-                            set: {
-                                var p = store.preferences
-                                p.autoStartBreak = $0
-                                store.updatePreferences(p)
-                            }
-                        )
-                    )
-
-                    Picker(
-                        "默认原生合成白噪音",
-                        selection: Binding(
-                            get: { store.preferences.ambientPreset },
-                            set: { store.setAmbientPreset($0) }
-                        )
-                    ) {
-                        ForEach(AmbientSoundPreset.allCases) { preset in
-                            Text(preset.label).tag(preset)
-                        }
-                    }
-
-                    Toggle(
-                        "系统触感反馈 (Haptics)",
-                        isOn: Binding(
-                            get: { store.preferences.hapticsEnabled },
-                            set: {
-                                var p = store.preferences
-                                p.hapticsEnabled = $0
-                                store.updatePreferences(p)
-                            }
-                        )
-                    )
-                }
-
-                // 4. Apple Native Ecosystem Permissions
-                Section("Apple 原生系统集成") {
-                    Toggle(
-                        "锁屏实时活动与灵动岛 (ActivityKit)",
-                        isOn: Binding(
-                            get: { store.preferences.liveActivityEnabled },
-                            set: {
-                                var p = store.preferences
-                                p.liveActivityEnabled = $0
-                                store.updatePreferences(p)
-                            }
-                        )
-                    )
-
-                    Toggle(
-                        "日历时间轴叠加系统日程 (EventKit)",
-                        isOn: Binding(
-                            get: { store.preferences.overlaySystemCalendar },
-                            set: { enabled in
-                                var p = store.preferences
-                                p.overlaySystemCalendar = enabled
-                                store.updatePreferences(p)
-                                if enabled {
-                                    Task { _ = await store.requestAndLoadSystemCalendar(for: Date()) }
-                                }
-                            }
-                        )
-                    )
-
-                    Toggle(
-                        "新建时间块自动写入系统日历",
-                        isOn: Binding(
-                            get: { store.preferences.autoWriteBlocksToSystemCalendar },
-                            set: {
-                                var p = store.preferences
-                                p.autoWriteBlocksToSystemCalendar = $0
-                                store.updatePreferences(p)
-                            }
-                        )
-                    )
-
-                    Button {
-                        Task {
-                            let count = await store.importIncompleteAppleReminders()
-                            showAlert(
-                                title: "系统提醒事项同步",
-                                message: count > 0 ? "成功导入 \(count) 条未完成提醒事项。" : "没有发现新的未完成系统提醒事项。"
-                            )
-                        }
-                    } label: {
-                        Label("一键导入系统“提醒事项”", systemImage: "checklist")
-                    }
-
-                    Button {
-                        SystemIntegrationService.shared.reindexSpotlightTasks(store.tasks)
-                        showAlert(title: "Spotlight 索引已刷新", message: "现在可在 iPhone 主屏幕下拉搜索直接定位你的待办事项。")
-                    } label: {
-                        Label("重建主屏下拉 Spotlight 索引", systemImage: "magnifyingglass")
-                    }
-                }
-
-                // 5. GitHub Direct Update Checker
-                Section {
-                    HStack {
-                        Text("当前版本")
-                        Spacer()
-                        Text("v\(updater.currentAppVersion) (Build \(updater.currentBuildNumber))")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        Task { await updater.checkLatestRelease() }
-                    } label: {
-                        HStack {
-                            Label("检查 GitHub 更新", systemImage: "arrow.triangle.2.circlepath")
-                            Spacer()
-                            if updater.status == .checking {
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(updater.status == .checking)
-
-                    updateStatusView
-
-                    if let repoURL = URL(string: updater.repositoryHomeURL) {
-                        Link(destination: repoURL) {
-                            HStack {
-                                Label("访问 GitHub 开源仓库 (Anymoice/Flow)", systemImage: "link")
-                                Spacer()
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("版本与 GitHub 更新检查")
-                } footer: {
-                    if let checked = updater.lastCheckedAt {
-                        Text("上次检查时间：\(checked.formatted(date: .abbreviated, time: .shortened))")
-                    } else {
-                        Text("直接读取 GitHub Releases 接口检测是否有新打包的 Flow.ipa。")
-                    }
-                }
-
-                // 6. iCloud Drive / Files Backup & Data Management
-                Section("iCloud 云盘备份与数据管理") {
-                    Button {
-                        backupDocument = FlowBackupDocument(data: store.exportFullBackupData())
-                        showingBackupExporter = true
-                    } label: {
-                        Label("导出备份到“文件 / iCloud 云盘”", systemImage: "icloud.and.arrow.up")
-                    }
-
-                    Button {
-                        showingBackupImporter = true
-                    } label: {
-                        Label("从“文件 / iCloud 云盘”恢复备份", systemImage: "icloud.and.arrow.down")
-                    }
-
-                    Button("恢复初始演示数据") {
-                        store.resetDemoData()
-                        showAlert(title: "已恢复示例数据", message: "演示待办、时间块与专注统计记录已重新载入。")
-                    }
-
-                    Button("清空全部本地数据", role: .destructive) {
-                        showingClearConfirm = true
-                    }
-                }
+                backupAndSnapshotsSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("我的")
             .sheet(isPresented: $showingAccountSheet) {
                 AccountArchitectureSheet()
-                    .environmentObject(store)
+            }
+            .sheet(isPresented: $showingMilestoneSheet) {
+                MilestoneManagerSheet()
+            }
+            .sheet(isPresented: $showingLocalSnapshotsSheet) {
+                LocalSnapshotTimeMachineSheet()
             }
             .fileExporter(
                 isPresented: $showingBackupExporter,
                 document: backupDocument,
                 contentType: .json,
-                defaultFilename: "Flow-Backup-v2.json"
+                defaultFilename: "Flow-Backup-v3.json"
             ) { result in
                 switch result {
                 case .success:
@@ -344,22 +76,7 @@ struct ProfileSettingsView: View {
                 allowedContentTypes: [.json],
                 allowsMultipleSelection: false
             ) { result in
-                switch result {
-                case .success(let urls):
-                    guard let first = urls.first else { return }
-                    let secured = first.startAccessingSecurityScopedResource()
-                    defer { if secured { first.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: first) {
-                        do {
-                            try store.importFullBackupData(data)
-                            showAlert(title: "恢复成功", message: "全部待办、日程与专注统计已导入 SwiftData 数据库。")
-                        } catch {
-                            showAlert(title: "备份格式无效", message: error.localizedDescription)
-                        }
-                    }
-                case .failure(let error):
-                    showAlert(title: "读取失败", message: error.localizedDescription)
-                }
+                handleFileImportResult(result)
             }
             .alert("确认清空所有本地数据？", isPresented: $showingClearConfirm) {
                 Button("取消", role: .cancel) {}
@@ -367,12 +84,407 @@ struct ProfileSettingsView: View {
                     store.clearAllData()
                 }
             } message: {
-                Text("此操作将清空当前设备 SwiftData 中的全部待办、时间块与专注记录（建议先导出 iCloud 文件备份）。")
+                Text("此操作将清空当前设备 SwiftData 中的全部待办、时间块与专注记录（可随时从本地快照时光机或 iCloud 备份恢复）。")
             }
             .alert(alertTitle, isPresented: $showingInfoAlert) {
                 Button("好", role: .cancel) {}
             } message: {
                 Text(alertMessage)
+            }
+        }
+    }
+
+    // MARK: - Sections
+
+    private var accountPassSection: some View {
+        Section {
+            Button {
+                showingAccountSheet = true
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(width: 56, height: 56)
+                        Image(systemName: store.profile.avatarSymbol)
+                            .font(.system(size: 28))
+                            .foregroundStyle(.primary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(store.profile.displayName)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text(store.profile.accountStatus.badgeTitle)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.09), in: Capsule())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Text(store.profile.motto)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
+                        Text("ID: \(store.profile.flowID) · 累计专注 \(totalFocusHoursText)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 4)
+            }
+        } header: {
+            Text("账号与通行证")
+        } footer: {
+            Text("基于 @Observable 零轮询架构与本地 SwiftData 数据库驱动；点击卡片可编辑个人档案与预绑定 Apple ID。")
+        }
+    }
+
+    private func appearanceAndLiquidGlassSection(appearanceMode: Binding<AppearanceMode>) -> some View {
+        Section("iOS 26 / 27 原生 Liquid Glass 与黑白图标") {
+            Picker("界面外观", selection: appearanceMode) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+
+            HStack(spacing: 18) {
+                VStack(spacing: 6) {
+                    FlowMonochromeIconPreview(forceDark: false, size: 56)
+                    Text("浅色图标")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                VStack(spacing: 6) {
+                    FlowMonochromeIconPreview(forceDark: true, size: 56)
+                    Text("深色图标")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Apple 最新原生 SDK 控件")
+                        .font(.subheadline.weight(.medium))
+                    Text("已启用最新 Liquid Glass 导航栏、滚动收缩标签栏、底部悬浮计时舱与三套黑白自适应桌面图标。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var milestoneAndPrivacySection: some View {
+        Section("倒数日目标与隐私安全") {
+            Button {
+                showingMilestoneSheet = true
+            } label: {
+                HStack {
+                    Label("管理重要倒数日 / 里程碑", systemImage: "flag.checkered")
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if let primary = store.primaryPinnedMilestone {
+                        let days = primary.daysRemaining()
+                        Text("\(primary.title) · \(days >= 0 ? "D-\(days)" : "D+\(abs(days))")")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("\(store.milestones.count) 个")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Toggle(
+                isOn: Binding(
+                    get: { store.preferences.biometricLockEnabled },
+                    set: { enabled in
+                        Task {
+                            if enabled {
+                                let verified = await biometricLock.unlock()
+                                guard verified else { return }
+                            } else {
+                                biometricLock.lockIfNeeded(enabled: false)
+                            }
+                            var p = store.preferences
+                            p.biometricLockEnabled = enabled
+                            store.updatePreferences(p)
+                        }
+                    }
+                )
+            ) {
+                Label("启用\(biometricLock.biometricTypeLabel)隐私锁", systemImage: biometricLock.biometricSymbolName)
+            }
+
+            if store.preferences.biometricLockEnabled {
+                Button {
+                    biometricLock.lockIfNeeded(enabled: true)
+                } label: {
+                    Label("立即锁定 Flow", systemImage: "lock.fill")
+                }
+            }
+        }
+    }
+
+    private var focusAndPomodoroSettingsSection: some View {
+        Section("专注、常亮桌面钟与基础设置") {
+            Stepper(
+                "每日专注目标：\(store.preferences.dailyGoalMinutes) 分钟",
+                value: Binding(
+                    get: { store.preferences.dailyGoalMinutes },
+                    set: {
+                        var p = store.preferences
+                        p.dailyGoalMinutes = $0
+                        store.updatePreferences(p)
+                    }
+                ),
+                in: 30...600,
+                step: 15
+            )
+
+            Stepper(
+                "单轮番茄时长：\(store.preferences.focusMinutes) 分钟",
+                value: Binding(
+                    get: { store.preferences.focusMinutes },
+                    set: {
+                        var p = store.preferences
+                        p.focusMinutes = $0
+                        store.updatePreferences(p)
+                    }
+                ),
+                in: 5...120,
+                step: 5
+            )
+
+            Stepper(
+                "短休息 / 长休息：\(store.preferences.shortBreakMinutes) / \(store.preferences.longBreakMinutes) 分钟",
+                value: Binding(
+                    get: { store.preferences.shortBreakMinutes },
+                    set: {
+                        var p = store.preferences
+                        p.shortBreakMinutes = $0
+                        store.updatePreferences(p)
+                    }
+                ),
+                in: 1...30
+            )
+
+            Toggle(
+                "横屏桌面时钟保持屏幕常亮",
+                isOn: Binding(
+                    get: { store.preferences.deskClockKeepAwake },
+                    set: {
+                        var p = store.preferences
+                        p.deskClockKeepAwake = $0
+                        store.updatePreferences(p)
+                    }
+                )
+            )
+
+            Toggle(
+                "专注完成后弹出星级评分与复盘",
+                isOn: Binding(
+                    get: { store.preferences.promptReflectionAfterFocus },
+                    set: {
+                        var p = store.preferences
+                        p.promptReflectionAfterFocus = $0
+                        store.updatePreferences(p)
+                    }
+                )
+            )
+
+            Toggle(
+                "专注完成后自动进入休息",
+                isOn: Binding(
+                    get: { store.preferences.autoStartBreak },
+                    set: {
+                        var p = store.preferences
+                        p.autoStartBreak = $0
+                        store.updatePreferences(p)
+                    }
+                )
+            )
+
+            Picker(
+                "默认原生合成白噪音",
+                selection: Binding(
+                    get: { store.preferences.ambientPreset },
+                    set: { store.setAmbientPreset($0) }
+                )
+            ) {
+                ForEach(AmbientSoundPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+
+            Toggle(
+                "系统触感反馈 (Haptics)",
+                isOn: Binding(
+                    get: { store.preferences.hapticsEnabled },
+                    set: {
+                        var p = store.preferences
+                        p.hapticsEnabled = $0
+                        store.updatePreferences(p)
+                    }
+                )
+            )
+        }
+    }
+
+    private var appleEcosystemPermissionsSection: some View {
+        Section("Apple 原生系统集成") {
+            Toggle(
+                "锁屏实时活动与灵动岛 (ActivityKit)",
+                isOn: Binding(
+                    get: { store.preferences.liveActivityEnabled },
+                    set: {
+                        var p = store.preferences
+                        p.liveActivityEnabled = $0
+                        store.updatePreferences(p)
+                    }
+                )
+            )
+
+            Toggle(
+                "日历时间轴叠加系统日程 (EventKit)",
+                isOn: Binding(
+                    get: { store.preferences.overlaySystemCalendar },
+                    set: { enabled in
+                        var p = store.preferences
+                        p.overlaySystemCalendar = enabled
+                        store.updatePreferences(p)
+                        if enabled {
+                            Task { _ = await store.requestAndLoadSystemCalendar(for: Date()) }
+                        }
+                    }
+                )
+            )
+
+            Toggle(
+                "新建时间块自动写入系统日历",
+                isOn: Binding(
+                    get: { store.preferences.autoWriteBlocksToSystemCalendar },
+                    set: {
+                        var p = store.preferences
+                        p.autoWriteBlocksToSystemCalendar = $0
+                        store.updatePreferences(p)
+                    }
+                )
+            )
+
+            Button {
+                Task {
+                    let count = await store.importIncompleteAppleReminders()
+                    showAlert(
+                        title: "系统提醒事项同步",
+                        message: count > 0 ? "成功导入 \(count) 条未完成提醒事项。" : "没有发现新的未完成系统提醒事项。"
+                    )
+                }
+            } label: {
+                Label("一键导入系统“提醒事项”", systemImage: "checklist")
+            }
+
+            Button {
+                SystemIntegrationService.shared.reindexSpotlightTasks(store.tasks)
+                showAlert(title: "Spotlight 索引已刷新", message: "现在可在 iPhone 主屏幕下拉搜索直接定位你的待办事项。")
+            } label: {
+                Label("重建主屏下拉 Spotlight 索引", systemImage: "magnifyingglass")
+            }
+        }
+    }
+
+    private var githubUpdateCheckerSection: some View {
+        Section {
+            HStack {
+                Text("当前版本")
+                Spacer()
+                Text("v\(updater.currentAppVersion) (Build \(updater.currentBuildNumber))")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                Task { await updater.checkLatestRelease() }
+            } label: {
+                HStack {
+                    Label("检查 GitHub 更新", systemImage: "arrow.triangle.2.circlepath")
+                    Spacer()
+                    if updater.status == .checking {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(updater.status == .checking)
+
+            updateStatusView
+
+            if let repoURL = URL(string: updater.repositoryHomeURL) {
+                Link(destination: repoURL) {
+                    HStack {
+                        Label("访问 GitHub 开源仓库 (Anymoice/Flow)", systemImage: "link")
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            }
+        } header: {
+            Text("版本与 GitHub 更新检查")
+        } footer: {
+            if let checked = updater.lastCheckedAt {
+                Text("上次检查时间：\(checked.formatted(date: .abbreviated, time: .shortened))")
+            } else {
+                Text("直接读取 GitHub Releases 接口检测是否有新打包的 Flow.ipa。")
+            }
+        }
+    }
+
+    private var backupAndSnapshotsSection: some View {
+        Section("快照时光机、iCloud 云盘备份与数据管理") {
+            Button {
+                showingLocalSnapshotsSheet = true
+            } label: {
+                HStack {
+                    Label("本地自动快照时光机", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                    Spacer()
+                    Text("\(store.listLocalBackupSnapshots().count) 个还原点")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                backupDocument = FlowBackupDocument(data: store.exportFullBackupData())
+                showingBackupExporter = true
+            } label: {
+                Label("导出备份到“文件 / iCloud 云盘”", systemImage: "icloud.and.arrow.up")
+            }
+
+            Button {
+                showingBackupImporter = true
+            } label: {
+                Label("从“文件 / iCloud 云盘”恢复备份", systemImage: "icloud.and.arrow.down")
+            }
+
+            Button("恢复初始演示数据") {
+                store.resetDemoData()
+                showAlert(title: "已恢复示例数据", message: "演示待办、时间块、倒数日与专注统计记录已重新载入。")
+            }
+
+            Button("清空全部本地数据", role: .destructive) {
+                showingClearConfirm = true
             }
         }
     }
@@ -417,11 +529,10 @@ struct ProfileSettingsView: View {
                     Link(destination: url) {
                         Text(release.ipaAsset != nil ? "直接下载最新 Flow.ipa" : "前往 GitHub Releases 查看")
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(FlowTheme.invertedForeground)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(Color.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.vertical, 6)
                     }
+                    .flowProminentButtonStyle()
                 }
             }
             .padding(.vertical, 4)
@@ -437,6 +548,25 @@ struct ProfileSettingsView: View {
         }
     }
 
+    private func handleFileImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let first = urls.first else { return }
+            let secured = first.startAccessingSecurityScopedResource()
+            defer { if secured { first.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: first) {
+                do {
+                    try store.importFullBackupData(data)
+                    showAlert(title: "恢复成功", message: "全部待办、日程、倒数日与专注统计已导入 SwiftData 数据库。")
+                } catch {
+                    showAlert(title: "备份格式无效", message: error.localizedDescription)
+                }
+            }
+        case .failure(let error):
+            showAlert(title: "读取失败", message: error.localizedDescription)
+        }
+    }
+
     private func showAlert(title: String, message: String) {
         alertTitle = title
         alertMessage = message
@@ -444,8 +574,82 @@ struct ProfileSettingsView: View {
     }
 }
 
+private struct LocalSnapshotTimeMachineSheet: View {
+    @Environment(FlowStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var snapshots: [LocalBackupFileSummary] = []
+    @State private var noticeText: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        if store.createManualLocalSnapshot() != nil {
+                            snapshots = store.listLocalBackupSnapshots()
+                            noticeText = "已创建当前时刻的本地快照还原点"
+                        }
+                    } label: {
+                        Label("立即创建当前状态快照", systemImage: "plus.circle.fill")
+                            .fontWeight(.semibold)
+                    }
+                } footer: {
+                    Text("Flow 每天首次启动时会自动在本地沙盒滚动保留最近 5 天的无损 JSON 快照。")
+                }
+
+                if let msg = noticeText {
+                    Section {
+                        Text(msg)
+                            .font(.footnote)
+                            .foregroundStyle(FlowTheme.emerald)
+                    }
+                }
+
+                Section("可用本地还原点") {
+                    if snapshots.isEmpty {
+                        Text("暂无本地快照")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(snapshots) { snap in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(snap.fileName)
+                                        .font(.footnote.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("\(snap.createdAt.formatted(date: .numeric, time: .shortened)) · \(snap.formattedSize)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("恢复") {
+                                    try? store.restoreLocalSnapshot(snap)
+                                    noticeText = "已成功回滚至 \(snap.fileName)"
+                                }
+                                .font(.caption.weight(.semibold))
+                                .flowGlassButtonStyle()
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("本地快照时光机")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                snapshots = store.listLocalBackupSnapshots()
+            }
+        }
+    }
+}
+
 struct AccountArchitectureSheet: View {
-    @EnvironmentObject private var store: FlowStore
+    @Environment(FlowStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     @State private var displayName: String = ""
@@ -485,18 +689,19 @@ struct AccountArchitectureSheet: View {
                             .textInputAutocapitalization(.never)
                     }
                 } header: {
-                    Text("未来多端账号系统预留")
+                    Text("未来云端账号系统预留")
                 } footer: {
-                    Text("本地唯一通行证 ID（\(store.profile.flowID)）已与 SwiftData 记录绑定。未来接入云端同步服务或付费开发者 CloudKit 容器时，可直接无损合并全部历史流水。")
+                    Text("本地唯一通行证 ID（\(store.profile.flowID)）已与 SwiftData 记录绑定。")
                 }
 
-                Section("底层存储引擎状态") {
+                Section("底层原生引擎状态") {
+                    LabeledContent("响应式引擎", value: "Swift @Observable (零轮询 120fps)")
+                    LabeledContent("UI 组件体系", value: "Apple Liquid Glass (iOS 26/27 SDK)")
                     LabeledContent("主数据库引擎", value: store.isUsingSwiftData ? "Apple SwiftData (ORM)" : "JSON Local Store")
-                    LabeledContent("数据表 Schema", value: "v2 (支持跨午夜切分)")
-                    LabeledContent("快捷指令 / Siri", value: "AppIntents 已激活")
+                    LabeledContent("数据表 Schema", value: "v3 (支持重复规则/倒数日/心流评分)")
                 }
             }
-            .navigationTitle("账号与云架构")
+            .navigationTitle("账号与引擎架构")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

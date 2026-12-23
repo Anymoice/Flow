@@ -1,13 +1,15 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import Observation
 
 @MainActor
-public final class AmbientAudioService: ObservableObject {
+@Observable
+public final class AmbientAudioService {
     public static let shared = AmbientAudioService()
 
-    @Published public private(set) var isPlaying: Bool = false
-    @Published public private(set) var activePreset: AmbientSoundPreset = .off
+    public private(set) var isPlaying: Bool = false
+    public private(set) var activePreset: AmbientSoundPreset = .off
 
     private var engine: AVAudioEngine?
     private var sourceNode: AVAudioSourceNode?
@@ -65,13 +67,15 @@ public final class AmbientAudioService: ObservableObject {
         stop()
         activePreset = preset
 
+        #if os(iOS)
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
         } catch {
-            // Continue even if simulator audio session reports minor warning
+            // Continue gracefully if simulator reports audio category notice
         }
+        #endif
 
         let newEngine = AVAudioEngine()
         let sampleRate: Double = 44_100
@@ -79,7 +83,6 @@ public final class AmbientAudioService: ObservableObject {
             return
         }
 
-        // State captured safely inside audio render thread
         var brownLastL: Float = 0.0
         var brownLastR: Float = 0.0
         var pinkB0: Float = 0.0

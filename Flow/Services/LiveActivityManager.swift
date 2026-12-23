@@ -100,14 +100,33 @@ public final class LiveActivityManager {
         dailyGoalMinutes: Int,
         pendingTasksCount: Int,
         completedTasksToday: Int,
-        topTaskTitle: String
+        topTaskId: UUID?,
+        topTaskTitle: String,
+        nextTaskTitle: String?,
+        isFocusing: Bool,
+        activePhaseTitle: String,
+        primaryMilestone: CountdownMilestone?
     ) {
+        var milestoneDateText: String?
+        if let ms = primaryMilestone {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyy.MM.dd"
+            milestoneDateText = fmt.string(from: ms.targetDate)
+        }
+
         let snapshot = FlowWidgetSummarySnapshot(
             todayFocusMinutes: todayFocusMinutes,
             dailyGoalMinutes: dailyGoalMinutes,
             pendingTasksCount: pendingTasksCount,
             completedTasksToday: completedTasksToday,
+            topTaskId: topTaskId,
             topTaskTitle: topTaskTitle,
+            nextTaskTitle: nextTaskTitle,
+            isFocusing: isFocusing,
+            activePhaseTitle: activePhaseTitle,
+            milestoneTitle: primaryMilestone?.title,
+            milestoneDaysRemaining: primaryMilestone?.daysRemaining(),
+            milestoneTargetDateText: milestoneDateText,
             updatedAt: Date()
         )
         snapshot.save()

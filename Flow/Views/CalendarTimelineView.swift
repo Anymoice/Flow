@@ -10,8 +10,7 @@ private enum CalendarDisplayStyle: String, CaseIterable, Identifiable {
 }
 
 struct CalendarTimelineView: View {
-    @EnvironmentObject private var store: FlowStore
-    @StateObject private var eventKit = EventKitService.shared
+    @Environment(FlowStore.self) private var store
 
     @State private var selectedDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var displayStyle: CalendarDisplayStyle = .timeline24h
@@ -21,8 +20,12 @@ struct CalendarTimelineView: View {
     @State private var editingBlock: TimeBlock?
     @State private var statusBanner: String?
 
+    /// Pinch-to-zoom timeline hour density (46pt ... 116pt per hour)
+    @State private var hourHeight: CGFloat = 64
+    @State private var pinchBaseHourHeight: CGFloat?
+
     private let syncTip = CalendarNativeSyncTip()
-    private let hourHeight: CGFloat = 62
+    private let eventKit = EventKitService.shared
 
     private var weekDays: [Date] {
         let cal = Calendar.current
@@ -82,59 +85,33 @@ struct CalendarTimelineView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle(monthTitle(for: selectedDate))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    Button("今天") {
+            .modifier(
+                CalendarModernToolbarModifier(
+                    showGraphicalMonthPicker: $showGraphicalMonthPicker,
+                    calendarAuthorized: eventKit.calendarAuthorized,
+                    onJumpToday: {
                         withAnimation(.snappy) {
                             selectedDate = Calendar.current.startOfDay(for: Date())
                         }
-                    }
-                    Button {
-                        withAnimation(.snappy) {
-                            showGraphicalMonthPicker.toggle()
+                    },
+                    onSmartSchedule: runSmartAutoSchedule,
+                    onPickFromTodo: { showingPickTaskSheet = true },
+                    onSyncSystemCalendar: {
+                        Task {
+                            let ok = await store.requestAndLoadSystemCalendar(for: selectedDate)
+                            flashBanner(ok ? "已后台读取系统原生日历日程" : "请在系统设置中开启日历权限")
                         }
-                    } label: {
-                        Image(systemName: showGraphicalMonthPicker ? "calendar.circle.fill" : "calendar.circle")
-                    }
-                }
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                        Button {
-                            showingPickTaskSheet = true
-                        } label: {
-                            Label("从待办一键排入时间块", systemImage: "checklist")
-                        }
-
-                        Button {
-                            Task {
-                                let ok = await store.requestAndLoadSystemCalendar(for: selectedDate)
-                                flashBanner(ok ? "已同步读取系统原生日历" : "请在系统设置中开启日历权限")
-                            }
-                        } label: {
-                            Label(
-                                eventKit.calendarAuthorized ? "刷新系统原生日历日程" : "连接 iPhone 原生日历",
-                                systemImage: "apple.logo"
-                            )
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-
-                    Button {
-                        showingNewBlockSheet = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                }
-            }
+                    },
+                    onNewBlock: { showingNewBlockSheet = true }
+                )
+            )
             .overlay(alignment: .top) {
                 if let text = statusBanner {
                     Text(text)
                         .font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.regularMaterial, in: Capsule())
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .flowGlassCapsule()
                         .padding(.top, 6)
                 }
             }
@@ -146,16 +123,22 @@ struct CalendarTimelineView: View {
             }
             .sheet(isPresented: $showingNewBlockSheet) {
                 TimeBlockEditorSheet(defaultDate: selectedDate, existingBlock: nil)
-                    .environmentObject(store)
             }
             .sheet(item: $editingBlock) { block in
                 TimeBlockEditorSheet(defaultDate: selectedDate, existingBlock: block)
-                    .environmentObject(store)
             }
             .sheet(isPresented: $showingPickTaskSheet) {
                 ScheduleFromTodoSheet(targetDate: selectedDate)
-                    .environmentObject(store)
             }
+        }
+    }
+
+    private func runSmartAutoSchedule() {
+        let count = store.smartAutoScheduleDay(selectedDate)
+        if count > 0 {
+            flashBanner("已避开冲突日程，智能排入 \(count) 个黄金时间块")
+        } else {
+            flashBanner("当日暂无未排期的待完成事项或可用时段")
         }
     }
 
@@ -203,7 +186,7 @@ struct CalendarTimelineView: View {
         .padding(.top, 8)
     }
 
-    // MARK: - Apple Calendar Style 24h Vertical Day Timeline
+    // MARK: - Gesture-Interactive 24h Day Timeline (Drag, Resize & Pinch-to-Zoom)
 
     private var native24HourTimeline: some View {
         ScrollViewReader { proxy in
@@ -212,75 +195,23 @@ struct CalendarTimelineView: View {
                     TipView(syncTip)
                         .padding(.horizontal, 16)
 
-                    let allDayEvents = store.systemCalendarEvents.filter { $0.isAllDay }
-                    if !allDayEvents.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(allDayEvents) { ev in
-                                    Label("\(ev.title)（全天 · \(ev.calendarTitle)）", systemImage: "calendar")
-                                        .font(.caption)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                        }
-                    }
+                    allDaySystemEventsStrip
 
                     ZStack(alignment: .topLeading) {
-                        // 24 Hour Grid Lines
-                        VStack(spacing: 0) {
-                            ForEach(0..<24, id: \.self) { hour in
-                                HStack(alignment: .top, spacing: 10) {
-                                    Text(String(format: "%02d:00", hour))
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 42, alignment: .trailing)
-                                        .offset(y: -6)
+                        hourGridBackground
 
-                                    VStack(spacing: 0) {
-                                        Divider()
-                                        Spacer()
-                                    }
-                                }
-                                .frame(height: hourHeight)
-                                .id("hour-\(hour)")
-                            }
-                        }
+                        timedSystemEventsOverlay
 
-                        // Overlaid System Calendar Timed Events (left lane)
-                        let timedSystemEvents = store.systemCalendarEvents.filter { !$0.isAllDay }
-                        ForEach(timedSystemEvents) { sysEv in
-                            let yOffset = yPosition(for: sysEv.startAt)
-                            let blockH = max(24, durationHeight(from: sysEv.startAt, to: sysEv.endAt))
-                            HStack(spacing: 6) {
-                                Image(systemName: "apple.logo")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text(sysEv.title)
-                                    .font(.caption.weight(.medium))
-                                    .lineLimit(1)
-                                Spacer(minLength: 2)
-                                Text(sysEv.calendarTitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .frame(height: blockH, alignment: .center)
-                            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
-                            .padding(.leading, 58)
-                            .padding(.trailing, 16)
-                            .offset(y: yOffset)
-                        }
-
-                        // Flow Planned TimeBlocks
                         ForEach(blocksForSelectedDay) { block in
-                            let yOffset = yPosition(for: block.startAt)
-                            let blockH = max(34, durationHeight(from: block.startAt, to: block.endAt))
-                            TimelineBlockCard(
+                            DraggableTimelineBlockView(
                                 block: block,
-                                height: blockH,
+                                hourHeight: hourHeight,
+                                onCommitUpdatedBlock: { updated in
+                                    store.updateTimeBlock(updated)
+                                },
+                                onHapticSnap: {
+                                    store.triggerSelectionHaptic()
+                                },
                                 onEdit: { editingBlock = block },
                                 onStartFocus: {
                                     let linkedTask = store.tasks.first { $0.id == block.taskId }
@@ -298,39 +229,118 @@ struct CalendarTimelineView: View {
                                 },
                                 onDelete: { store.deleteTimeBlock(block.id) }
                             )
-                            .padding(.leading, 58)
-                            .padding(.trailing, 16)
-                            .offset(y: yOffset)
                         }
 
-                        // Native Apple Calendar Red Current-Time Line
+                        // Leaf-only 60s TimelineView for current-time red indicator
                         if Calendar.current.isDateInToday(selectedDate) {
-                            let nowY = yPosition(for: store.now)
-                            HStack(spacing: 0) {
-                                Spacer().frame(width: 48)
-                                Circle()
-                                    .fill(FlowTheme.coral)
-                                    .frame(width: 8, height: 8)
-                                Rectangle()
-                                    .fill(FlowTheme.coral)
-                                    .frame(height: 1.5)
+                            TimelineView(.periodic(from: .now, by: 60.0)) { context in
+                                let nowY = yPosition(for: context.date)
+                                HStack(spacing: 0) {
+                                    Spacer().frame(width: 48)
+                                    Circle()
+                                        .fill(FlowTheme.coral)
+                                        .frame(width: 8, height: 8)
+                                    Rectangle()
+                                        .fill(FlowTheme.coral)
+                                        .frame(height: 1.5)
+                                }
+                                .offset(y: nowY - 4)
+                                .allowsHitTesting(false)
                             }
-                            .offset(y: nowY - 4)
                         }
                     }
                     .padding(.top, 10)
-                    .padding(.bottom, 36)
+                    .padding(.bottom, 40)
                 }
                 .padding(.top, 6)
             }
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { value in
+                        let base = pinchBaseHourHeight ?? hourHeight
+                        if pinchBaseHourHeight == nil {
+                            pinchBaseHourHeight = hourHeight
+                        }
+                        hourHeight = min(116, max(46, base * value.magnification))
+                    }
+                    .onEnded { _ in
+                        pinchBaseHourHeight = nil
+                    }
+            )
             .onAppear {
                 let targetHour = Calendar.current.isDateInToday(selectedDate)
                     ? max(0, Calendar.current.component(.hour, from: Date()) - 1)
                     : 8
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                     proxy.scrollTo("hour-\(targetHour)", anchor: .top)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var allDaySystemEventsStrip: some View {
+        let allDayEvents = store.systemCalendarEvents.filter { $0.isAllDay }
+        if !allDayEvents.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(allDayEvents) { ev in
+                        Label("\(ev.title)（全天 · \(ev.calendarTitle)）", systemImage: "calendar")
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .flowGlassCapsule()
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var hourGridBackground: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<24, id: \.self) { hour in
+                HStack(alignment: .top, spacing: 10) {
+                    Text(String(format: "%02d:00", hour))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                        .offset(y: -6)
+
+                    VStack(spacing: 0) {
+                        Divider()
+                        Spacer()
+                    }
+                }
+                .frame(height: hourHeight)
+                .id("hour-\(hour)")
+            }
+        }
+    }
+
+    private var timedSystemEventsOverlay: some View {
+        let timedEvents = store.systemCalendarEvents.filter { !$0.isAllDay }
+        return ForEach(timedEvents) { sysEv in
+            let yOffset = yPosition(for: sysEv.startAt)
+            let blockH = max(24, durationHeight(from: sysEv.startAt, to: sysEv.endAt))
+            HStack(spacing: 6) {
+                Image(systemName: "apple.logo")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(sysEv.title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(sysEv.calendarTitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: blockH, alignment: .center)
+            .background(Color.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.leading, 58)
+            .padding(.trailing, 16)
+            .offset(y: yOffset)
         }
     }
 
@@ -349,21 +359,23 @@ struct CalendarTimelineView: View {
     // MARK: - Plan vs Actual Dual Column View
 
     private var planVsActualSplitView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                let plannedMinutes = blocksForSelectedDay.reduce(0) { $0 + $1.durationMinutes }
-                let actualMinutes = Int(round(Double(sessionsForSelectedDay.reduce(0) { $0 + $1.durationSeconds }) / 60.0))
+        let blocks = blocksForSelectedDay
+        let sessions = sessionsForSelectedDay
+        let plannedMinutes = blocks.reduce(0) { $0 + $1.durationMinutes }
+        let actualMinutes = Int(round(Double(sessions.reduce(0) { $0 + $1.durationSeconds }) / 60.0))
 
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     ComparisonStatBox(
                         label: "计划排期",
                         value: FlowTheme.formatDurationMinutes(plannedMinutes),
-                        sublabel: "\(blocksForSelectedDay.count) 个时间块"
+                        sublabel: "\(blocks.count) 个时间块"
                     )
                     ComparisonStatBox(
                         label: "实际专注",
                         value: FlowTheme.formatDurationMinutes(actualMinutes),
-                        sublabel: "\(sessionsForSelectedDay.count) 条会话记录"
+                        sublabel: "\(sessions.count) 条会话记录"
                     )
                 }
 
@@ -373,8 +385,8 @@ struct CalendarTimelineView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
 
-                        if blocksForSelectedDay.isEmpty && store.systemCalendarEvents.isEmpty {
-                            EmptyColumnPlaceholder(text: "当日暂无排期\n可从右上角导入待办")
+                        if blocks.isEmpty && store.systemCalendarEvents.isEmpty {
+                            EmptyColumnPlaceholder(text: "当日暂无排期\n可点击右上角✨一键智能排期")
                         } else {
                             ForEach(store.systemCalendarEvents) { ev in
                                 VStack(alignment: .leading, spacing: 3) {
@@ -386,10 +398,10 @@ struct CalendarTimelineView: View {
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+                                .flowGlassCard(cornerRadius: 10)
                             }
 
-                            ForEach(blocksForSelectedDay) { block in
+                            ForEach(blocks) { block in
                                 PlannedBlockCompactCard(
                                     block: block,
                                     onTapEdit: { editingBlock = block },
@@ -408,10 +420,10 @@ struct CalendarTimelineView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
 
-                        if sessionsForSelectedDay.isEmpty {
+                        if sessions.isEmpty {
                             EmptyColumnPlaceholder(text: "暂无专注流水\n完成番茄钟后自动记录")
                         } else {
-                            ForEach(sessionsForSelectedDay) { session in
+                            ForEach(sessions) { session in
                                 ActualSessionCompactCard(session: session)
                             }
                         }
@@ -438,11 +450,91 @@ struct CalendarTimelineView: View {
     }
 
     private func flashBanner(_ text: String) {
-        withAnimation { statusBanner = text }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            withAnimation {
+        withAnimation(.snappy) { statusBanner = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            withAnimation(.snappy) {
                 if statusBanner == text { statusBanner = nil }
             }
+        }
+    }
+}
+
+// MARK: - iOS 26 / iOS 27 Toolbar with Smart Auto-Schedule & ToolbarSpacer
+
+private struct CalendarModernToolbarModifier: ViewModifier {
+    @Binding var showGraphicalMonthPicker: Bool
+    let calendarAuthorized: Bool
+    let onJumpToday: () -> Void
+    let onSmartSchedule: () -> Void
+    let onPickFromTodo: () -> Void
+    let onSyncSystemCalendar: () -> Void
+    let onNewBlock: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button("今天", action: onJumpToday)
+                    Button {
+                        withAnimation(.snappy) { showGraphicalMonthPicker.toggle() }
+                    } label: {
+                        Image(systemName: showGraphicalMonthPicker ? "calendar.circle.fill" : "calendar.circle")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onSmartSchedule) {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    .accessibilityLabel("智能排期")
+                }
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    actionsMenu
+                    Button(action: onNewBlock) {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+        } else {
+            content.toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button("今天", action: onJumpToday)
+                    Button {
+                        withAnimation(.snappy) { showGraphicalMonthPicker.toggle() }
+                    } label: {
+                        Image(systemName: showGraphicalMonthPicker ? "calendar.circle.fill" : "calendar.circle")
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(action: onSmartSchedule) {
+                        Image(systemName: "wand.and.stars")
+                    }
+                    actionsMenu
+                    Button(action: onNewBlock) {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+        }
+    }
+
+    private var actionsMenu: some View {
+        Menu {
+            Button(action: onSmartSchedule) {
+                Label("一键智能排期（避开系统日程）", systemImage: "wand.and.stars")
+            }
+            Button(action: onPickFromTodo) {
+                Label("从待办手动挑选排入", systemImage: "checklist")
+            }
+            Divider()
+            Button(action: onSyncSystemCalendar) {
+                Label(
+                    calendarAuthorized ? "刷新系统原生日历日程" : "连接 iPhone 原生日历",
+                    systemImage: "apple.logo"
+                )
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
         }
     }
 }
@@ -453,57 +545,129 @@ private func timeRangeString(start: Date, end: Date) -> String {
     return "\(f.string(from: start))–\(f.string(from: end))"
 }
 
-private struct TimelineBlockCard: View {
+/// High-performance 120fps draggable & resizable timeline card: mutates local @State during gesture and commits once onEnded.
+private struct DraggableTimelineBlockView: View {
     let block: TimeBlock
-    let height: CGFloat
+    let hourHeight: CGFloat
+    let onCommitUpdatedBlock: (TimeBlock) -> Void
+    let onHapticSnap: () -> Void
     let onEdit: () -> Void
     let onStartFocus: () -> Void
     let onSyncAppleCalendar: () -> Void
     let onDelete: () -> Void
 
-    var body: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(Color.primary)
-                .frame(width: 3.5)
+    @State private var moveDeltaMinutes: Int = 0
+    @State private var resizeDeltaMinutes: Int = 0
+    @State private var isInteracting: Bool = false
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(block.title)
-                        .font(.footnote.weight(.semibold))
-                        .lineLimit(1)
-                    if block.syncedCalendarEventIdentifier != nil {
-                        Image(systemName: "checkmark.icloud")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+    private var previewStart: Date {
+        block.startAt.addingTimeInterval(TimeInterval(moveDeltaMinutes * 60))
+    }
+
+    private var previewEnd: Date {
+        let rawEnd = block.endAt.addingTimeInterval(TimeInterval((moveDeltaMinutes + resizeDeltaMinutes) * 60))
+        return max(previewStart.addingTimeInterval(15 * 60), rawEnd)
+    }
+
+    private var yOffset: CGFloat {
+        let cal = Calendar.current
+        let hr = CGFloat(cal.component(.hour, from: previewStart))
+        let min = CGFloat(cal.component(.minute, from: previewStart))
+        return (hr + min / 60.0) * hourHeight
+    }
+
+    private var cardHeight: CGFloat {
+        let mins = max(15.0, previewEnd.timeIntervalSince(previewStart) / 60.0)
+        return max(34, CGFloat(mins / 60.0) * hourHeight)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.primary)
+                    .frame(width: 3.5)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(block.title)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                        if block.syncedCalendarEventIdentifier != nil {
+                            Image(systemName: "checkmark.icloud")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if cardHeight >= 44 || isInteracting {
+                        Text("\(timeRangeString(start: previewStart, end: previewEnd)) · \(block.category)")
+                            .font(.caption2.monospacedDigit().weight(isInteracting ? .bold : .regular))
+                            .foregroundStyle(isInteracting ? .primary : .secondary)
+                            .lineLimit(1)
                     }
                 }
-                if height >= 44 {
-                    Text("\(timeRangeString(start: block.startAt, end: block.endAt)) · \(block.category)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button(action: onStartFocus) {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
                 }
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(height: cardHeight)
+            .flowGlassCard(cornerRadius: 11, interactive: true)
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isInteracting ? 0.38 : 0.10), lineWidth: isInteracting ? 1.4 : 0.8)
+            )
+            .onTapGesture(perform: onEdit)
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { value in
+                        isInteracting = true
+                        let rawMinutes = Int(round((value.translation.height / max(30, hourHeight)) * 60.0))
+                        let snapped = (rawMinutes / 15) * 15
+                        if snapped != moveDeltaMinutes {
+                            moveDeltaMinutes = snapped
+                            onHapticSnap()
+                        }
+                    }
+                    .onEnded { _ in
+                        commitGestureIfNeeded()
+                    }
+            )
 
-            Spacer(minLength: 4)
-
-            Button(action: onStartFocus) {
-                Image(systemName: "play.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.primary)
-            }
-            .buttonStyle(.plain)
+            // Bottom Resize Handle (15-min duration snap)
+            Capsule()
+                .fill(Color.primary.opacity(0.24))
+                .frame(width: 28, height: 4)
+                .padding(.bottom, 3)
+                .contentShape(Rectangle().inset(by: -10))
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            isInteracting = true
+                            let rawMinutes = Int(round((value.translation.height / max(30, hourHeight)) * 60.0))
+                            let snapped = (rawMinutes / 15) * 15
+                            if snapped != resizeDeltaMinutes {
+                                resizeDeltaMinutes = snapped
+                                onHapticSnap()
+                            }
+                        }
+                        .onEnded { _ in
+                            commitGestureIfNeeded()
+                        }
+                )
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(height: height)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
-        )
-        .onTapGesture(perform: onEdit)
+        .scaleEffect(isInteracting ? 1.015 : 1.0)
+        .zIndex(isInteracting ? 5 : 1)
+        .padding(.leading, 58)
+        .padding(.trailing, 16)
+        .offset(y: max(0, yOffset))
         .contextMenu {
             Button(action: onStartFocus) {
                 Label("以此时间块开始专注", systemImage: "timer")
@@ -519,6 +683,19 @@ private struct TimelineBlockCard: View {
                 Label("删除时间块", systemImage: "trash")
             }
         }
+    }
+
+    private func commitGestureIfNeeded() {
+        defer {
+            moveDeltaMinutes = 0
+            resizeDeltaMinutes = 0
+            isInteracting = false
+        }
+        guard moveDeltaMinutes != 0 || resizeDeltaMinutes != 0 else { return }
+        var updated = block
+        updated.startAt = previewStart
+        updated.endAt = previewEnd
+        onCommitUpdatedBlock(updated)
     }
 }
 
@@ -541,7 +718,7 @@ private struct ComparisonStatBox: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .flowGlassCard(cornerRadius: 12)
     }
 }
 
@@ -594,7 +771,7 @@ private struct PlannedBlockCompactCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 11))
+        .flowGlassCard(cornerRadius: 11)
         .onTapGesture(perform: onTapEdit)
     }
 }
@@ -610,9 +787,15 @@ private struct ActualSessionCompactCard: View {
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer()
-                Text(session.status == .completed ? "完成" : "中断")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                if let rating = session.focusRating {
+                    Text(String(repeating: "★", count: rating))
+                        .font(.caption2)
+                        .foregroundStyle(.primary)
+                } else {
+                    Text(session.status == .completed ? "完成" : "中断")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Text(session.taskTitleSnapshot)
@@ -625,16 +808,12 @@ private struct ActualSessionCompactCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8)
-        )
+        .flowGlassCard(cornerRadius: 11)
     }
 }
 
 struct ScheduleFromTodoSheet: View {
-    @EnvironmentObject private var store: FlowStore
+    @Environment(FlowStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let targetDate: Date
 
@@ -671,7 +850,7 @@ struct ScheduleFromTodoSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("从待办一键排入日程")
+            .navigationTitle("从待办排入日程")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -684,7 +863,7 @@ struct ScheduleFromTodoSheet: View {
 }
 
 struct TimeBlockEditorSheet: View {
-    @EnvironmentObject private var store: FlowStore
+    @Environment(FlowStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
     let defaultDate: Date

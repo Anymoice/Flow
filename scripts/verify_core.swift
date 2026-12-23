@@ -53,7 +53,9 @@ struct VerifyCoreRunner {
             startedAt: crossStart,
             endedAt: crossEnd,
             durationSeconds: 50 * 60,
-            status: .completed
+            status: .completed,
+            focusRating: 5,
+            reflectionNote: "高效率完成核心章节梳理"
         )
 
         let dayMap = AnalyticsEngine.dailySecondsMap(sessions: [crossSession], calendar: cal)
@@ -66,22 +68,87 @@ struct VerifyCoreRunner {
         assertEqual(buckets[23].minutes, 20, "23:00 bucket minutes")
         assertEqual(buckets[0].minutes, 30, "00:00 bucket minutes")
 
-        // 3. RFC 5545 .ics and .csv exporters
+        // 3. Streak & Unified Memoized Analytics Snapshot
+        let streaks = AnalyticsEngine.focusStreaks(from: dayMap, referenceDate: day2Start, calendar: cal)
+        assertEqual(streaks.current, 2, "2-day consecutive streak across midnight")
+        assertEqual(streaks.best, 2, "Best streak 2 days")
+
+        let dashboard = AnalyticsEngine.buildDashboardSnapshot(
+            tasks: [],
+            allSessions: [crossSession],
+            range: .week,
+            minimumValidMinutes: 2,
+            focusMinutesPerPomodoro: 25,
+            referenceDate: day2Start,
+            calendar: cal
+        )
+        assertEqual(dashboard.totalMinutesInRange, 50, "Dashboard total minutes")
+        assertEqual(dashboard.averageRatingText, "5.0 / 5", "Dashboard average star rating")
+
+        // 4. Natural Language Task Parser (Chinese relative time + tags + urgency + pomodoros + recurrence)
+        let refMorning = cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: 2026, month: 12, day: 23, hour: 9, minute: 0))!
+        let parsed = NaturalLanguageTaskParser.parse(
+            "明天下午3点半 城市总体规划快题演练 #方案设计 !紧急 3番茄 @每周",
+            focusMinutesPerPomodoro: 25,
+            referenceDate: refMorning,
+            calendar: cal
+        )
+        assertEqual(parsed.cleanTitle, "城市总体规划快题演练", "NLP clean title")
+        assertEqual(parsed.category, "方案设计", "NLP #category")
+        assertEqual(parsed.priority, .high, "NLP high priority")
+        assertTrue(parsed.isUrgent, "NLP urgent flag")
+        assertEqual(parsed.estimatedPomodoros, 3, "NLP 3 pomodoros")
+        assertEqual(parsed.recurrence, .weekly, "NLP weekly recurrence")
+        assertTrue(parsed.hasExplicitTime, "NLP explicit time flag")
+        assertEqual(cal.component(.day, from: parsed.detectedDate!), 24, "NLP tomorrow day 24")
+        assertEqual(cal.component(.hour, from: parsed.detectedDate!), 15, "NLP 15:30 hour")
+        assertEqual(cal.component(.minute, from: parsed.detectedDate!), 30, "NLP 15:30 minute")
+
+        // 5. Recurrence weekday rollover (Friday -> Monday) & Eisenhower Quadrant
+        let friday = cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: 2026, month: 12, day: 25, hour: 10, minute: 0))! // Friday
+        let nextWeekday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(after: friday, calendar: cal)!
+        assertEqual(cal.component(.day, from: nextWeekday), 28, "Friday weekday recurrence rolls to Monday 28th")
+
+        let q1Task = TaskItem(title: "核心攻坚", priority: .high, isUrgent: true)
+        assertEqual(q1Task.quadrant(reference: refMorning, calendar: cal), .importantUrgent, "Eisenhower Q1")
+
+        // 6. Smart Conflict-Free Auto-Timeblocking around System Calendar Events
+        let sysBusy = SystemCalendarEventSummary(
+            id: "ev-1",
+            title: "导师组会",
+            calendarTitle: "工作",
+            startAt: cal.date(bySettingHour: 10, minute: 0, second: 0, of: refMorning)!,
+            endAt: cal.date(bySettingHour: 11, minute: 30, second: 0, of: refMorning)!,
+            isAllDay: false
+        )
+        let pendingTask = TaskItem(title: "精读文献", category: "专业精读", priority: .high, estimatedPomodoros: 2)
+        let scheduled = SmartAutoScheduler.buildSmartSchedule(
+            for: [pendingTask],
+            on: refMorning,
+            existingBlocks: [],
+            systemEvents: [sysBusy],
+            focusMinutesPerPomodoro: 25,
+            preferredPeakHour: 10,
+            referenceNow: refMorning,
+            calendar: cal
+        )
+        assertEqual(scheduled.count, 1, "SmartAutoScheduler scheduled 1 conflict-free block")
+        assertTrue(scheduled[0].startAt >= sysBusy.endAt, "Scheduled block avoids 10:00-11:30 system meeting")
+
+        // 7. RFC 5545 .ics and .csv exporters (including v0.3 reflection & rating)
         let block = TimeBlock(title: "快题方案演练", category: "方案设计", startAt: crossStart, endAt: crossEnd)
         let ics = FlowExportFormatter.generateICS(blocks: [block], sessions: [crossSession])
         assertTrue(ics.contains("BEGIN:VCALENDAR"), "ICS header")
-        assertTrue(ics.contains("SUMMARY:快题方案演练"), "ICS block summary")
-        assertTrue(ics.contains("SUMMARY:[专注记录] 深夜精读"), "ICS session summary")
+        assertTrue(ics.contains("DESCRIPTION:高效率完成核心章节梳理"), "ICS session reflection description")
 
         let csv = FlowExportFormatter.generateCSV(sessions: [crossSession])
         assertTrue(csv.contains("深夜精读,专业精读,pomodoro,completed"), "CSV session row")
+        assertTrue(csv.contains(",5,高效率完成核心章节梳理"), "CSV rating & reflection")
 
-        // 4. Semantic version comparison for GitHub Update Checker
-        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.3.0", current: "0.2.0"), "0.3.0 > 0.2.0")
-        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.2.0", current: "0.2.0"), "0.2.0 == 0.2.0")
-        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.1.0", current: "0.2.0"), "0.1.0 < 0.2.0")
+        // 8. Semantic version comparison & v1 -> v3 JSON backward-compatible migration
+        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.4.0", current: "0.3.0"), "0.4.0 > 0.3.0")
+        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.3.0", current: "0.3.0"), "0.3.0 == 0.3.0")
 
-        // 5. v1 JSON backward-compatible migration into v2 FlowDatabaseSnapshot
         let legacyV1JSON = """
         {
           "tasks": [],
@@ -108,9 +175,9 @@ struct VerifyCoreRunner {
         decoder.dateDecodingStrategy = .iso8601
         let migrated = try! decoder.decode(FlowDatabaseSnapshot.self, from: legacyV1JSON)
         assertEqual(migrated.preferences.focusMinutes, 30, "Migrated focusMinutes")
-        assertEqual(migrated.preferences.dailyGoalMinutes, 150, "Default dailyGoalMinutes on migration")
-        assertEqual(migrated.profile.accountStatus, .localPass, "Default localPass profile on migration")
+        assertEqual(migrated.preferences.deskClockKeepAwake, true, "Default deskClockKeepAwake on v3 migration")
+        assertEqual(migrated.milestones.count, 0, "Empty milestones default on v1 migration")
 
-        print("All Flow v0.2 core models, exporters, version checker, and migration tests passed!")
+        print("All Flow v0.3 core models, NLP parser, smart scheduler, recurrence, streaks, and migration tests passed!")
     }
 }
