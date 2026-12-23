@@ -274,7 +274,7 @@ struct TodoListView: View {
                     )
                 }
                 .padding(14)
-                .flowGlassCard(cornerRadius: 16)
+                .flowFlatCard(cornerRadius: 14)
 
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(EisenhowerQuadrant.allCases) { quadrant in
@@ -304,7 +304,7 @@ struct TodoListView: View {
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
-                .flowGlassCapsule()
+                .flowFlatCapsule()
                 .padding(.top, 6)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -342,7 +342,7 @@ struct TodoListView: View {
     }
 }
 
-// MARK: - iOS 26 / iOS 27 Native Toolbar with ToolbarSpacer
+// MARK: - Top NavigationStack Toolbar (Native iOS 26 / iOS 27 Liquid Glass Toolbar Controls)
 
 private struct TodoModernToolbarModifier: ViewModifier {
     @Binding var layoutMode: TodoLayoutMode
@@ -440,7 +440,7 @@ private struct TodoModernToolbarModifier: ViewModifier {
     }
 }
 
-// MARK: - Subviews (Decomposed for Instant SwiftUI Type-Checking & 120fps Scrolling)
+// MARK: - Pure Flat Subviews (Decomposed for Instant SwiftUI Type-Checking & 120fps Scrolling)
 
 private struct MilestoneCountdownStrip: View {
     let milestones: [CountdownMilestone]
@@ -448,33 +448,31 @@ private struct MilestoneCountdownStrip: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            FlowGlassGroup(spacing: 10) {
-                HStack(spacing: 10) {
-                    ForEach(milestones.prefix(4)) { ms in
-                        let days = ms.daysRemaining()
-                        Button(action: onManageTap) {
-                            HStack(spacing: 8) {
-                                Image(systemName: ms.symbolName)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.primary)
+            HStack(spacing: 10) {
+                ForEach(milestones.prefix(4)) { ms in
+                    let days = ms.daysRemaining()
+                    Button(action: onManageTap) {
+                        HStack(spacing: 8) {
+                            Image(systemName: ms.symbolName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
 
-                                Text(ms.title)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                            Text(ms.title)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
 
-                                Text(days >= 0 ? "D-\(days)" : "D+\(abs(days))")
-                                    .font(.caption.monospacedDigit().weight(.bold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Color.primary.opacity(0.10), in: Capsule())
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .flowGlassCapsule(interactive: true)
+                            Text(days >= 0 ? "D-\(days)" : "D+\(abs(days))")
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .flowFlatCapsule()
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -619,8 +617,9 @@ private struct EisenhowerQuadrantCard: View {
                             } label: {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 9, weight: .bold))
-                                    .padding(5)
-                                    .background(Color.primary.opacity(0.10), in: Circle())
+                                    .foregroundStyle(FlowTheme.invertedForeground)
+                                    .frame(width: 20, height: 20)
+                                    .background(Color.primary, in: Circle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -654,7 +653,7 @@ private struct EisenhowerQuadrantCard: View {
         }
         .padding(12)
         .frame(minHeight: 168, alignment: .topLeading)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
     }
 }
 
@@ -799,11 +798,12 @@ private struct NativeTaskRow: View {
         if !task.isCompleted {
             Button(action: onStartFocus) {
                 Image(systemName: "play.fill")
-                    .font(.caption.weight(.bold))
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(FlowTheme.invertedForeground)
                     .frame(width: 28, height: 28)
+                    .background(Color.primary, in: Circle())
             }
-            .flowProminentButtonStyle()
-            .clipShape(Circle())
+            .buttonStyle(.plain)
         }
     }
 
@@ -861,7 +861,7 @@ struct TaskEditorSheet: View {
                         .lineLimit(2...5)
                 }
 
-                Section("属性、四象限与周期重复") {
+                Section {
                     Picker("分类", selection: $category) {
                         ForEach(store.categories, id: \.self) { cat in
                             Text(cat).tag(cat)
@@ -895,6 +895,12 @@ struct TaskEditorSheet: View {
                         ForEach(TaskRecurrenceRule.allCases) { rule in
                             Label(rule.label, systemImage: rule.symbolName).tag(rule)
                         }
+                    }
+                } header: {
+                    Text("属性、四象限与周期重复")
+                } footer: {
+                    if recurrence == .weekdays && store.preferences.showChineseStatutoryHolidays {
+                        Text("已关联中国法定节假日调休表：完成事项后将自动跳过法定休假日并包含周末调休工作日。")
                     }
                 }
 

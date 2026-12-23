@@ -20,7 +20,7 @@ public enum PDFReportService {
         format.documentInfo = [
             kCGPDFContextTitle as String: "Flow 专注统计复盘报告 - \(rangeTitle)",
             kCGPDFContextAuthor as String: profile.displayName,
-            kCGPDFContextCreator as String: "Flow iOS v0.3 Native"
+            kCGPDFContextCreator as String: "Flow iOS v0.4 Native"
         ]
 
         let renderer = UIGraphicsPDFRenderer(bounds: pageRect, format: format)
@@ -104,7 +104,7 @@ public enum PDFReportService {
             }
             y += boxH + 26
 
-            // 3. Week-over-Week Summary
+            // 3. Category Breakdown
             let sectionTitleAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 13.5, weight: .bold),
                 .foregroundColor: inkBlack
@@ -205,7 +205,7 @@ public enum PDFReportService {
 
             // Footer
             let footerY = pageRect.height - margin + 8
-            let footerText = "Generated offline by Flow v0.3 · Built with Apple Native SwiftUI & Liquid Glass SDK"
+            let footerText = "Generated offline by Flow v0.4 · Apple Native SwiftUI Monochrome Flat & Liquid Glass Navigation"
             NSString(string: footerText).draw(at: CGPoint(x: margin, y: footerY), withAttributes: metaAttrs)
         }
 

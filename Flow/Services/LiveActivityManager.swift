@@ -105,7 +105,9 @@ public final class LiveActivityManager {
         nextTaskTitle: String?,
         isFocusing: Bool,
         activePhaseTitle: String,
-        primaryMilestone: CountdownMilestone?
+        primaryMilestone: CountdownMilestone?,
+        todayCulturalSubtitle: String? = nil,
+        todayStatutoryBadge: String? = nil
     ) {
         var milestoneDateText: String?
         if let ms = primaryMilestone {
@@ -127,11 +129,16 @@ public final class LiveActivityManager {
             milestoneTitle: primaryMilestone?.title,
             milestoneDaysRemaining: primaryMilestone?.daysRemaining(),
             milestoneTargetDateText: milestoneDateText,
+            todayCulturalSubtitle: todayCulturalSubtitle,
+            todayStatutoryBadge: todayStatutoryBadge,
             updatedAt: Date()
         )
         snapshot.save()
         #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
+        if #available(iOS 18.0, *) {
+            ControlCenter.shared.reloadAllControls()
+        }
         #endif
     }
 }

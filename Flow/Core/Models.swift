@@ -141,7 +141,13 @@ public enum TaskRecurrenceRule: String, Codable, CaseIterable, Identifiable, Sen
         }
     }
 
-    public func nextOccurrenceDate(after baseDate: Date, calendar: Calendar = .current) -> Date? {
+    /// Computes next occurrence date. When `respectChineseStatutory` is true, `.weekdays` automatically
+    /// skips official Chinese statutory holidays ("休") and includes weekend makeup workdays ("班")!
+    public func nextOccurrenceDate(
+        after baseDate: Date,
+        respectChineseStatutory: Bool = false,
+        calendar: Calendar = .current
+    ) -> Date? {
         let dayStart = calendar.startOfDay(for: baseDate)
         switch self {
         case .none:
@@ -150,11 +156,14 @@ public enum TaskRecurrenceRule: String, Codable, CaseIterable, Identifiable, Sen
             return calendar.date(byAdding: .day, value: 1, to: dayStart)
         case .weekdays:
             var cursor = dayStart
-            for _ in 0..<7 {
+            for _ in 0..<21 {
                 guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
                 cursor = next
-                let wd = calendar.component(.weekday, from: cursor)
-                if wd >= 2 && wd <= 6 {
+                if CalendarAlmanacService.isEffectiveWorkday(
+                    cursor,
+                    respectChineseStatutory: respectChineseStatutory,
+                    calendar: calendar
+                ) {
                     return cursor
                 }
             }
@@ -559,6 +568,10 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
     public var biometricLockEnabled: Bool
     public var deskClockKeepAwake: Bool
     public var promptReflectionAfterFocus: Bool
+    // v0.4.0 Cultural Calendar, Holidays, Statutory Rest/Workdays & Almanac Controls
+    public var holidayDisplayMode: HolidayDisplayMode
+    public var showChineseStatutoryHolidays: Bool
+    public var showChineseAlmanac: Bool
 
     public init(
         focusMinutes: Int = 25,
@@ -576,7 +589,10 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         ambientVolume: Double = 0.45,
         biometricLockEnabled: Bool = false,
         deskClockKeepAwake: Bool = true,
-        promptReflectionAfterFocus: Bool = true
+        promptReflectionAfterFocus: Bool = true,
+        holidayDisplayMode: HolidayDisplayMode = .both,
+        showChineseStatutoryHolidays: Bool = true,
+        showChineseAlmanac: Bool = true
     ) {
         self.focusMinutes = focusMinutes
         self.shortBreakMinutes = shortBreakMinutes
@@ -594,6 +610,9 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         self.biometricLockEnabled = biometricLockEnabled
         self.deskClockKeepAwake = deskClockKeepAwake
         self.promptReflectionAfterFocus = promptReflectionAfterFocus
+        self.holidayDisplayMode = holidayDisplayMode
+        self.showChineseStatutoryHolidays = showChineseStatutoryHolidays
+        self.showChineseAlmanac = showChineseAlmanac
     }
 
     enum CodingKeys: String, CodingKey {
@@ -601,6 +620,7 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         case dailyGoalMinutes, autoStartBreak, hapticsEnabled, liveActivityEnabled
         case overlaySystemCalendar, autoWriteBlocksToSystemCalendar, ambientPreset, ambientVolume
         case biometricLockEnabled, deskClockKeepAwake, promptReflectionAfterFocus
+        case holidayDisplayMode, showChineseStatutoryHolidays, showChineseAlmanac
     }
 
     public init(from decoder: Decoder) throws {
@@ -621,6 +641,9 @@ public struct TimerPreferences: Codable, Equatable, Sendable {
         biometricLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .biometricLockEnabled) ?? false
         deskClockKeepAwake = try c.decodeIfPresent(Bool.self, forKey: .deskClockKeepAwake) ?? true
         promptReflectionAfterFocus = try c.decodeIfPresent(Bool.self, forKey: .promptReflectionAfterFocus) ?? true
+        holidayDisplayMode = try c.decodeIfPresent(HolidayDisplayMode.self, forKey: .holidayDisplayMode) ?? .both
+        showChineseStatutoryHolidays = try c.decodeIfPresent(Bool.self, forKey: .showChineseStatutoryHolidays) ?? true
+        showChineseAlmanac = try c.decodeIfPresent(Bool.self, forKey: .showChineseAlmanac) ?? true
     }
 }
 
@@ -705,7 +728,7 @@ public struct FlowDatabaseSnapshot: Codable, Sendable {
     public var categories: [String]
 
     public init(
-        schemaVersion: Int = 3,
+        schemaVersion: Int = 4,
         profile: UserProfile = UserProfile(),
         tasks: [TaskItem],
         timeBlocks: [TimeBlock],
@@ -765,8 +788,6 @@ public enum SmartAutoScheduler {
         }
     }
 
-    /// Generates conflict-free TimeBlocks for unscheduled pending tasks on a target day,
-    /// avoiding existing TimeBlocks and Apple Calendar events while preferring peak focus hours.
     public static func buildSmartSchedule(
         for tasks: [TaskItem],
         on targetDay: Date,
@@ -821,7 +842,6 @@ public enum SmartAutoScheduler {
             return []
         }
 
-        // Build candidate 15-min slots ordered so high-priority tasks land near peak hour first if available
         let peak = preferredPeakHour ?? 9
         var generated: [TimeBlock] = []
         let unitMins = max(15, focusMinutesPerPomodoro)
@@ -882,7 +902,7 @@ public enum FlowExportFormatter {
         var lines: [String] = [
             "BEGIN:VCALENDAR",
             "VERSION:2.0",
-            "PRODID:-//Anymoice//Flow iOS v0.3//CN",
+            "PRODID:-//Anymoice//Flow iOS v0.4//CN",
             "CALSCALE:GREGORIAN",
             "METHOD:PUBLISH"
         ]

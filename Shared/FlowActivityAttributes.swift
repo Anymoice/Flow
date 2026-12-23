@@ -49,7 +49,8 @@ public struct FlowFocusAttributes: ActivityAttributes {
 #endif
 
 public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
-    public static let storageKey = "com.anymoice.flow.widget.summary.v3"
+    public static let storageKey = "com.anymoice.flow.widget.summary.v4"
+    public static let v3LegacyStorageKey = "com.anymoice.flow.widget.summary.v3"
     public static let legacyStorageKey = "com.anymoice.flow.widget.summary.v2"
     public static let appGroupSuiteName = "group.com.anymoice.flow"
 
@@ -65,6 +66,8 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
     public var milestoneTitle: String?
     public var milestoneDaysRemaining: Int?
     public var milestoneTargetDateText: String?
+    public var todayCulturalSubtitle: String?
+    public var todayStatutoryBadge: String?
     public var updatedAt: Date
 
     public init(
@@ -80,6 +83,8 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
         milestoneTitle: String? = nil,
         milestoneDaysRemaining: Int? = nil,
         milestoneTargetDateText: String? = nil,
+        todayCulturalSubtitle: String? = nil,
+        todayStatutoryBadge: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.todayFocusMinutes = todayFocusMinutes
@@ -94,6 +99,8 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
         self.milestoneTitle = milestoneTitle
         self.milestoneDaysRemaining = milestoneDaysRemaining
         self.milestoneTargetDateText = milestoneTargetDateText
+        self.todayCulturalSubtitle = todayCulturalSubtitle
+        self.todayStatutoryBadge = todayStatutoryBadge
         self.updatedAt = updatedAt
     }
 
@@ -103,14 +110,13 @@ public struct FlowWidgetSummarySnapshot: Codable, Equatable, Sendable {
 
     public static func load() -> FlowWidgetSummarySnapshot {
         let stores: [UserDefaults] = [sharedDefaults, .standard]
+        let keys = [storageKey, v3LegacyStorageKey, legacyStorageKey]
         for store in stores {
-            if let data = store.data(forKey: storageKey),
-               let decoded = try? JSONDecoder().decode(FlowWidgetSummarySnapshot.self, from: data) {
-                return decoded
-            }
-            if let legacyData = store.data(forKey: legacyStorageKey),
-               let decodedLegacy = try? JSONDecoder().decode(FlowWidgetSummarySnapshot.self, from: legacyData) {
-                return decodedLegacy
+            for key in keys {
+                if let data = store.data(forKey: key),
+                   let decoded = try? JSONDecoder().decode(FlowWidgetSummarySnapshot.self, from: data) {
+                    return decoded
+                }
             }
         }
         return FlowWidgetSummarySnapshot()

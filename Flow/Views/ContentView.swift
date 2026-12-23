@@ -77,7 +77,8 @@ struct ContentView: View {
             }
 
             if showAccessoryMiniTimer {
-                LiquidGlassMiniTimerAccessory()
+                BottomMiniTimerAccessory()
+                    .flowFlatCapsule()
                     .padding(.horizontal, 24)
                     .padding(.bottom, 20)
                     .frame(maxWidth: 480)
@@ -85,6 +86,7 @@ struct ContentView: View {
         }
     }
 
+    /// Bottom TabView strictly retains Apple native iOS 26 / iOS 27 Liquid Glass TabBar & BottomAccessory.
     @ViewBuilder
     private func iPhoneNativeTabNavigation(selection: Binding<AppTab>) -> some View {
         let baseTabView = TabView(selection: selection) {
@@ -99,14 +101,14 @@ struct ContentView: View {
             baseTabView
                 .tabBarMinimizeBehavior(.onScrollDown)
                 .tabViewBottomAccessory(isEnabled: showAccessoryMiniTimer) {
-                    LiquidGlassMiniTimerAccessory()
+                    BottomMiniTimerAccessory()
                 }
         } else if #available(iOS 26.0, *) {
             if showAccessoryMiniTimer {
                 baseTabView
                     .tabBarMinimizeBehavior(.onScrollDown)
                     .tabViewBottomAccessory {
-                        LiquidGlassMiniTimerAccessory()
+                        BottomMiniTimerAccessory()
                     }
             } else {
                 baseTabView
@@ -116,8 +118,8 @@ struct ContentView: View {
             ZStack(alignment: .bottom) {
                 baseTabView
                 if showAccessoryMiniTimer {
-                    LiquidGlassMiniTimerAccessory()
-                        .flowGlassCapsule(interactive: true)
+                    BottomMiniTimerAccessory()
+                        .flowFlatCapsule()
                         .padding(.horizontal, 16)
                         .padding(.bottom, 58)
                 }
@@ -142,9 +144,8 @@ struct ContentView: View {
     }
 }
 
-
 /// Native iOS 26 / iOS 27 TabViewBottomAccessory content using a leaf-only TimelineView so zero sibling views redraw.
-private struct LiquidGlassMiniTimerAccessory: View {
+private struct BottomMiniTimerAccessory: View {
     @Environment(FlowStore.self) private var store
 
     private var boundTaskTitle: String {
@@ -203,7 +204,7 @@ private struct LiquidGlassMiniTimerAccessory: View {
     }
 }
 
-/// Full-screen monochrome Always-On Desk / StandBy Clock for landscape focus
+/// Full-screen monochrome flat Always-On Desk / StandBy Clock for landscape focus
 struct LandscapeDeskClockOverlay: View {
     @Environment(FlowStore.self) private var store
     @State private var showControls: Bool = true
@@ -238,32 +239,34 @@ struct LandscapeDeskClockOverlay: View {
                     Spacer()
 
                     if showControls {
-                        FlowGlassGroup(spacing: 10) {
-                            HStack(spacing: 10) {
-                                Button {
-                                    if store.activeTimer.phase == .idle {
-                                        store.startTimerPhase()
-                                    } else if store.activeTimer.phase == .paused {
-                                        store.resumeTimer()
-                                    } else {
-                                        store.pauseTimer()
-                                    }
-                                } label: {
-                                    Image(systemName: (store.activeTimer.phase == .idle || store.activeTimer.phase == .paused) ? "play.fill" : "pause.fill")
-                                        .foregroundStyle(.white)
-                                        .frame(width: 36, height: 36)
+                        HStack(spacing: 10) {
+                            Button {
+                                if store.activeTimer.phase == .idle {
+                                    store.startTimerPhase()
+                                } else if store.activeTimer.phase == .paused {
+                                    store.resumeTimer()
+                                } else {
+                                    store.pauseTimer()
                                 }
-                                .flowGlassButtonStyle()
-
-                                Button {
-                                    store.isDeskClockPresented = false
-                                } label: {
-                                    Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                        .foregroundStyle(.white)
-                                        .frame(width: 36, height: 36)
-                                }
-                                .flowGlassButtonStyle()
+                            } label: {
+                                Image(systemName: (store.activeTimer.phase == .idle || store.activeTimer.phase == .paused) ? "play.fill" : "pause.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, height: 38)
+                                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                store.isDeskClockPresented = false
+                            } label: {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, height: 38)
+                                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -318,14 +321,13 @@ struct LandscapeDeskClockOverlay: View {
     }
 }
 
-/// Face ID / Passcode privacy shield overlay built with iOS 26/27 Liquid Glass
+/// Face ID / Passcode privacy shield overlay using pure flat card & solid monochrome button
 private struct BiometricPrivacyShieldView: View {
     @Environment(BiometricLockService.self) private var biometricLock
 
     var body: some View {
         ZStack {
-            Rectangle()
-                .fill(.ultraThinMaterial)
+            Color(uiColor: .systemGroupedBackground)
                 .ignoresSafeArea()
 
             VStack(spacing: 20) {
@@ -352,15 +354,15 @@ private struct BiometricPrivacyShieldView: View {
                 } label: {
                     Label("使用\(biometricLock.biometricTypeLabel)解锁", systemImage: biometricLock.biometricSymbolName)
                         .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                 }
-                .flowProminentButtonStyle()
+                .flowFlatPrimaryButton(cornerRadius: 12)
                 .disabled(biometricLock.isAuthenticating)
             }
-            .padding(28)
+            .padding(26)
             .frame(maxWidth: 320)
-            .flowGlassCard(cornerRadius: 24)
+            .flowFlatCard(cornerRadius: 20)
         }
     }
 }

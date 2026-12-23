@@ -35,7 +35,9 @@ struct ProfileSettingsView: View {
             List {
                 accountPassSection
 
-                appearanceAndLiquidGlassSection(appearanceMode: $bindableStore.appearanceMode)
+                appearanceAndHierarchySection(appearanceMode: $bindableStore.appearanceMode)
+
+                calendarCulturalSettingsSection
 
                 milestoneAndPrivacySection
 
@@ -62,7 +64,7 @@ struct ProfileSettingsView: View {
                 isPresented: $showingBackupExporter,
                 document: backupDocument,
                 contentType: .json,
-                defaultFilename: "Flow-Backup-v3.json"
+                defaultFilename: "Flow-Backup-v4.json"
             ) { result in
                 switch result {
                 case .success:
@@ -148,8 +150,8 @@ struct ProfileSettingsView: View {
         }
     }
 
-    private func appearanceAndLiquidGlassSection(appearanceMode: Binding<AppearanceMode>) -> some View {
-        Section("iOS 26 / 27 原生 Liquid Glass 与黑白图标") {
+    private func appearanceAndHierarchySection(appearanceMode: Binding<AppearanceMode>) -> some View {
+        Section("黑白扁平界面与原生导航层级") {
             Picker("界面外观", selection: appearanceMode) {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.label).tag(mode)
@@ -170,14 +172,50 @@ struct ProfileSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Apple 最新原生 SDK 控件")
+                    Text("顶底原生玻璃 · 内页纯粹扁平")
                         .font(.subheadline.weight(.medium))
-                    Text("已启用最新 Liquid Glass 导航栏、滚动收缩标签栏、底部悬浮计时舱与三套黑白自适应桌面图标。")
+                    Text("顶部功能键与底部标签栏调用 Apple 原生 Liquid Glass，所有页面内容区统一采用零模糊黑白扁平化设计。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 4)
+        }
+    }
+
+    private var calendarCulturalSettingsSection: some View {
+        Section {
+            Picker(
+                "日历节日显示",
+                selection: Binding(
+                    get: { store.preferences.holidayDisplayMode },
+                    set: { store.setHolidayDisplayMode($0) }
+                )
+            ) {
+                ForEach(HolidayDisplayMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+
+            Toggle(
+                "显示中国法定节假日（休 / 班角标）",
+                isOn: Binding(
+                    get: { store.preferences.showChineseStatutoryHolidays },
+                    set: { store.setShowChineseStatutoryHolidays($0) }
+                )
+            )
+
+            Toggle(
+                "显示农历与传统黄历（干支 / 节气 / 宜忌）",
+                isOn: Binding(
+                    get: { store.preferences.showChineseAlmanac },
+                    set: { store.setShowChineseAlmanac($0) }
+                )
+            )
+        } header: {
+            Text("日历节日、法定调休与传统黄历")
+        } footer: {
+            Text("也可直接在“日历”页右上角地球按钮一键切换；开启中国法定节假日后，“工作日”周期任务会自动跳过法定休假并识别周末调休上班日。")
         }
     }
 
@@ -343,7 +381,7 @@ struct ProfileSettingsView: View {
     }
 
     private var appleEcosystemPermissionsSection: some View {
-        Section("Apple 原生系统集成") {
+        Section("Apple 原生系统集成（含控制中心组件）") {
             Toggle(
                 "锁屏实时活动与灵动岛 (ActivityKit)",
                 isOn: Binding(
@@ -530,9 +568,9 @@ struct ProfileSettingsView: View {
                         Text(release.ipaAsset != nil ? "直接下载最新 Flow.ipa" : "前往 GitHub Releases 查看")
                             .font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 10)
                     }
-                    .flowProminentButtonStyle()
+                    .flowFlatPrimaryButton(cornerRadius: 10)
                 }
             }
             .padding(.vertical, 4)
@@ -627,7 +665,9 @@ private struct LocalSnapshotTimeMachineSheet: View {
                                     noticeText = "已成功回滚至 \(snap.fileName)"
                                 }
                                 .font(.caption.weight(.semibold))
-                                .flowGlassButtonStyle()
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .flowFlatSecondaryButton(cornerRadius: 8)
                             }
                         }
                     }
@@ -696,9 +736,9 @@ struct AccountArchitectureSheet: View {
 
                 Section("底层原生引擎状态") {
                     LabeledContent("响应式引擎", value: "Swift @Observable (零轮询 120fps)")
-                    LabeledContent("UI 组件体系", value: "Apple Liquid Glass (iOS 26/27 SDK)")
+                    LabeledContent("UI 视觉层级", value: "顶底原生玻璃 + 内页纯净扁平")
                     LabeledContent("主数据库引擎", value: store.isUsingSwiftData ? "Apple SwiftData (ORM)" : "JSON Local Store")
-                    LabeledContent("数据表 Schema", value: "v3 (支持重复规则/倒数日/心流评分)")
+                    LabeledContent("数据表 Schema", value: "v4 (中外节日/法定调休/离线黄历)")
                 }
             }
             .navigationTitle("账号与引擎架构")

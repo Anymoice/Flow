@@ -9,6 +9,23 @@ struct FlowWidgetsBundle: WidgetBundle {
         FlowTodayFocusWidget()
         FlowMilestoneCountdownWidget()
         FlowFocusLiveActivity()
+        FlowFocusControlWidget()
+    }
+}
+
+// MARK: - 0. Native Control Center / Lock Screen / Action Button ControlWidget (iOS 18 / 26 / 27+)
+
+struct FlowFocusControlWidget: ControlWidget {
+    let kind: String = "FlowFocusControlWidget"
+
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: kind) {
+            ControlWidgetButton(action: ToggleFocusWidgetIntent()) {
+                Label("Flow 专注", systemImage: "timer")
+            }
+        }
+        .displayName("Flow 番茄专注")
+        .description("从控制中心、锁屏底部或操作按钮一键启动或暂停 Flow 专注。")
     }
 }
 
@@ -31,7 +48,8 @@ struct FlowWidgetProvider: TimelineProvider {
                 topTaskTitle: "梳理核心章节知识框架",
                 milestoneTitle: "阶段性核心冲刺节点",
                 milestoneDaysRemaining: 45,
-                milestoneTargetDateText: "2027.02.06"
+                milestoneTargetDateText: "2027.02.06",
+                todayCulturalSubtitle: "农历冬月十五"
             )
         )
     }
@@ -58,7 +76,7 @@ struct FlowTodayFocusWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Flow 交互式心流")
-        .description("直接在桌面勾选完成首要待办、一键启动番茄钟并追踪今日目标。")
+        .description("直接在桌面勾选完成首要待办、查看农历节日、一键启动番茄钟并追踪今日目标。")
         .supportedFamilies([
             .systemSmall,
             .systemMedium,
@@ -104,11 +122,18 @@ private struct FlowTodayWidgetEntryView: View {
         case .systemMedium:
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                    HStack(spacing: 5) {
                         Text("FLOW")
                             .font(.caption2.weight(.bold))
-                            .tracking(1.3)
+                            .tracking(1.2)
                             .foregroundStyle(.secondary)
+                        if let badge = entry.snapshot.todayStatutoryBadge {
+                            Text(badge)
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 3))
+                        }
                         Spacer()
                         Button(intent: ToggleFocusWidgetIntent()) {
                             Label(entry.snapshot.isFocusing ? "暂停" : "专注", systemImage: entry.snapshot.isFocusing ? "pause.fill" : "play.fill")
@@ -124,9 +149,10 @@ private struct FlowTodayWidgetEntryView: View {
                     ProgressView(value: progress)
                         .tint(.primary)
 
-                    Text("目标 \(entry.snapshot.dailyGoalMinutes)分 · 待办 \(entry.snapshot.pendingTasksCount)项")
+                    Text(entry.snapshot.todayCulturalSubtitle ?? "目标 \(entry.snapshot.dailyGoalMinutes)分 · 待办 \(entry.snapshot.pendingTasksCount)项")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
 
                 Divider()
@@ -169,11 +195,18 @@ private struct FlowTodayWidgetEntryView: View {
 
         default:
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
+                HStack(spacing: 4) {
                     Text("FLOW")
                         .font(.caption2.weight(.bold))
                         .tracking(1.2)
                         .foregroundStyle(.secondary)
+                    if let badge = entry.snapshot.todayStatutoryBadge {
+                        Text(badge)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .padding(.horizontal, 3.5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 3))
+                    }
                     Spacer()
                     Button(intent: ToggleFocusWidgetIntent()) {
                         Image(systemName: entry.snapshot.isFocusing ? "pause.circle.fill" : "play.circle.fill")

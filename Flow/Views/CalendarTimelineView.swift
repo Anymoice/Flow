@@ -13,8 +13,10 @@ struct CalendarTimelineView: View {
     @Environment(FlowStore.self) private var store
 
     @State private var selectedDate: Date = Calendar.current.startOfDay(for: Date())
+    @State private var displayedMonthAnchor: Date = Calendar.current.startOfDay(for: Date())
     @State private var displayStyle: CalendarDisplayStyle = .timeline24h
-    @State private var showGraphicalMonthPicker: Bool = false
+    @State private var showFullMonthGrid: Bool = false
+    @State private var isAlmanacExpanded: Bool = false
     @State private var showingNewBlockSheet = false
     @State private var showingPickTaskSheet = false
     @State private var editingBlock: TimeBlock?
@@ -27,10 +29,24 @@ struct CalendarTimelineView: View {
     private let syncTip = CalendarNativeSyncTip()
     private let eventKit = EventKitService.shared
 
-    private var weekDays: [Date] {
+    /// O(1) lookup set of YYYYMMDD keys that have scheduled TimeBlocks or active due tasks
+    private var scheduledDayKeys: Set<Int> {
         let cal = Calendar.current
-        let center = cal.startOfDay(for: selectedDate)
-        return (-3...3).compactMap { cal.date(byAdding: .day, value: $0, to: center) }
+        var keys = Set<Int>()
+        for block in store.timeBlocks {
+            keys.insert(Self.dayKey(for: block.startAt, calendar: cal))
+        }
+        for task in store.tasks where !task.isCompleted {
+            if let due = task.dueDate {
+                keys.insert(Self.dayKey(for: due, calendar: cal))
+            }
+        }
+        return keys
+    }
+
+    fileprivate static func dayKey(for date: Date, calendar: Calendar) -> Int {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return (c.year ?? 2026) * 10_000 + (c.month ?? 1) * 100 + (c.day ?? 1)
     }
 
     private var blocksForSelectedDay: [TimeBlock] {
@@ -50,22 +66,40 @@ struct CalendarTimelineView: View {
         .sorted { $0.startedAt < $1.startedAt }
     }
 
+    private var selectedDayCulturalSummary: DayCulturalSummary {
+        CalendarAlmanacService.summary(for: selectedDate)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if showGraphicalMonthPicker {
-                    DatePicker(
-                        "选择日期",
-                        selection: $selectedDate,
-                        displayedComponents: [.date]
-                    )
-                    .datePickerStyle(.graphical)
-                    .padding(.horizontal, 12)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground))
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                } else {
-                    compactWeekHeader
-                }
+                FlatCulturalCalendarGridView(
+                    selectedDate: $selectedDate,
+                    displayedMonthAnchor: $displayedMonthAnchor,
+                    showFullMonthGrid: showFullMonthGrid,
+                    holidayMode: store.preferences.holidayDisplayMode,
+                    showStatutory: store.preferences.showChineseStatutoryHolidays,
+                    showAlmanacLunar: store.preferences.showChineseAlmanac,
+                    scheduledDayKeys: scheduledDayKeys,
+                    onSelectDay: { chosen in
+                        withAnimation(.snappy(duration: 0.2)) {
+                            selectedDate = chosen
+                        }
+                        store.triggerSelectionHaptic()
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+
+                FlatCulturalAlmanacCardView(
+                    summary: selectedDayCulturalSummary,
+                    holidayMode: store.preferences.holidayDisplayMode,
+                    showStatutory: store.preferences.showChineseStatutoryHolidays,
+                    showAlmanac: store.preferences.showChineseAlmanac,
+                    isExpanded: $isAlmanacExpanded
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
 
                 Picker("日历布局", selection: $displayStyle) {
                     ForEach(CalendarDisplayStyle.allCases) { mode in
@@ -83,15 +117,29 @@ struct CalendarTimelineView: View {
                 }
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle(monthTitle(for: selectedDate))
+            .navigationTitle(navigationDateTitle(for: selectedDate))
             .navigationBarTitleDisplayMode(.inline)
             .modifier(
                 CalendarModernToolbarModifier(
-                    showGraphicalMonthPicker: $showGraphicalMonthPicker,
+                    showFullMonthGrid: $showFullMonthGrid,
+                    holidayDisplayMode: Binding(
+                        get: { store.preferences.holidayDisplayMode },
+                        set: { store.setHolidayDisplayMode($0) }
+                    ),
+                    showChineseStatutoryHolidays: Binding(
+                        get: { store.preferences.showChineseStatutoryHolidays },
+                        set: { store.setShowChineseStatutoryHolidays($0) }
+                    ),
+                    showChineseAlmanac: Binding(
+                        get: { store.preferences.showChineseAlmanac },
+                        set: { store.setShowChineseAlmanac($0) }
+                    ),
                     calendarAuthorized: eventKit.calendarAuthorized,
                     onJumpToday: {
+                        let today = Calendar.current.startOfDay(for: Date())
                         withAnimation(.snappy) {
-                            selectedDate = Calendar.current.startOfDay(for: Date())
+                            selectedDate = today
+                            displayedMonthAnchor = today
                         }
                     },
                     onSmartSchedule: runSmartAutoSchedule,
@@ -111,14 +159,19 @@ struct CalendarTimelineView: View {
                         .font(.footnote.weight(.medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
-                        .flowGlassCapsule()
+                        .flowFlatCapsule()
                         .padding(.top, 6)
                 }
             }
             .onAppear {
+                displayedMonthAnchor = selectedDate
                 store.refreshSystemCalendarEvents(for: selectedDate)
             }
             .onChange(of: selectedDate) { _, newDay in
+                let cal = Calendar.current
+                if !cal.isDate(newDay, equalTo: displayedMonthAnchor, toGranularity: .month) {
+                    displayedMonthAnchor = newDay
+                }
                 store.refreshSystemCalendarEvents(for: newDay)
             }
             .sheet(isPresented: $showingNewBlockSheet) {
@@ -142,51 +195,7 @@ struct CalendarTimelineView: View {
         }
     }
 
-    private var compactWeekHeader: some View {
-        let cal = Calendar.current
-        return HStack(spacing: 6) {
-            ForEach(weekDays, id: \.self) { day in
-                let isSelected = cal.isDate(day, inSameDayAs: selectedDate)
-                let isToday = cal.isDateInToday(day)
-                let hasBlock = store.timeBlocks.contains { cal.isDate($0.startAt, inSameDayAs: day) }
-
-                Button {
-                    selectedDate = day
-                } label: {
-                    VStack(spacing: 5) {
-                        Text(shortWeekday(for: day))
-                            .font(.caption2)
-                            .foregroundStyle(isSelected ? FlowTheme.invertedForeground.opacity(0.8) : .secondary)
-
-                        Text("\(cal.component(.day, from: day))")
-                            .font(.subheadline.monospacedDigit().weight(isSelected || isToday ? .bold : .regular))
-                            .foregroundStyle(
-                                isSelected
-                                    ? FlowTheme.invertedForeground
-                                    : (isToday ? FlowTheme.coral : .primary)
-                            )
-
-                        Circle()
-                            .fill(isSelected ? FlowTheme.invertedForeground : (hasBlock ? Color.primary : Color.clear))
-                            .frame(width: 4, height: 4)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        isSelected
-                            ? Color.primary
-                            : Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-    }
-
-    // MARK: - Gesture-Interactive 24h Day Timeline (Drag, Resize & Pinch-to-Zoom)
+    // MARK: - Gesture-Interactive 24h Day Timeline (Pure Flat TimeBlock Cards)
 
     private var native24HourTimeline: some View {
         ScrollViewReader { proxy in
@@ -289,7 +298,7 @@ struct CalendarTimelineView: View {
                             .font(.caption)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .flowGlassCapsule()
+                            .flowFlatCapsule()
                     }
                 }
                 .padding(.horizontal, 16)
@@ -337,7 +346,7 @@ struct CalendarTimelineView: View {
             }
             .padding(.horizontal, 8)
             .frame(height: blockH, alignment: .center)
-            .background(Color.secondary.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+            .background(Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .padding(.leading, 58)
             .padding(.trailing, 16)
             .offset(y: yOffset)
@@ -356,7 +365,7 @@ struct CalendarTimelineView: View {
         return CGFloat(mins / 60.0) * hourHeight
     }
 
-    // MARK: - Plan vs Actual Dual Column View
+    // MARK: - Plan vs Actual Dual Column View (Pure Flat Cards)
 
     private var planVsActualSplitView: some View {
         let blocks = blocksForSelectedDay
@@ -386,7 +395,7 @@ struct CalendarTimelineView: View {
                             .foregroundStyle(.secondary)
 
                         if blocks.isEmpty && store.systemCalendarEvents.isEmpty {
-                            EmptyColumnPlaceholder(text: "当日暂无排期\n可点击右上角✨一键智能排期")
+                            EmptyColumnPlaceholder(text: "当日暂无排期\n可点击右上角魔棒一键智能排期")
                         } else {
                             ForEach(store.systemCalendarEvents) { ev in
                                 VStack(alignment: .leading, spacing: 3) {
@@ -398,7 +407,7 @@ struct CalendarTimelineView: View {
                                 }
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .flowGlassCard(cornerRadius: 10)
+                                .flowFlatCard(cornerRadius: 10)
                             }
 
                             ForEach(blocks) { block in
@@ -435,17 +444,10 @@ struct CalendarTimelineView: View {
         }
     }
 
-    private func monthTitle(for date: Date) -> String {
+    private func navigationDateTitle(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "yyyy年M月d日"
-        return formatter.string(from: date)
-    }
-
-    private func shortWeekday(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "EEE"
         return formatter.string(from: date)
     }
 
@@ -459,10 +461,445 @@ struct CalendarTimelineView: View {
     }
 }
 
-// MARK: - iOS 26 / iOS 27 Toolbar with Smart Auto-Schedule & ToolbarSpacer
+// MARK: - Custom Pure Flat Week & Expandable Month Calendar Grid (With Holidays, Lunar & Statutory Badges)
+
+private struct FlatCulturalCalendarGridView: View {
+    @Binding var selectedDate: Date
+    @Binding var displayedMonthAnchor: Date
+    let showFullMonthGrid: Bool
+    let holidayMode: HolidayDisplayMode
+    let showStatutory: Bool
+    let showAlmanacLunar: Bool
+    let scheduledDayKeys: Set<Int>
+    let onSelectDay: (Date) -> Void
+
+    private let weekdayHeaders = ["一", "二", "三", "四", "五", "六", "日"]
+    private let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+
+    private var weekStripDays: [Date] {
+        let cal = Calendar.current
+        let anchor = cal.startOfDay(for: selectedDate)
+        let wd = cal.component(.weekday, from: anchor) // 1 = Sun, 2 = Mon ... 7 = Sat
+        let offsetFromMonday = (wd + 5) % 7
+        let monday = cal.date(byAdding: .day, value: -offsetFromMonday, to: anchor) ?? anchor
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: monday) }
+    }
+
+    private var monthGridDays: [Date] {
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.year, .month], from: displayedMonthAnchor)
+        let firstOfMonth = cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1)) ?? displayedMonthAnchor
+        let wd = cal.component(.weekday, from: firstOfMonth)
+        let leadingOffset = (wd + 5) % 7
+        let start = cal.date(byAdding: .day, value: -leadingOffset, to: firstOfMonth) ?? firstOfMonth
+        let all42 = (0..<42).compactMap { cal.date(byAdding: .day, value: $0, to: start) }
+        if all42.count == 42, !cal.isDate(all42[35], equalTo: firstOfMonth, toGranularity: .month) {
+            return Array(all42.prefix(35))
+        }
+        return all42
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            calendarTopControlRow
+
+            weekdayHeaderRow
+
+            let days = showFullMonthGrid ? monthGridDays : weekStripDays
+            let cal = Calendar.current
+            LazyVGrid(columns: gridColumns, spacing: 5) {
+                ForEach(days, id: \.self) { day in
+                    let isSelected = cal.isDate(day, inSameDayAs: selectedDate)
+                    let isToday = cal.isDateInToday(day)
+                    let inCurrentMonth = !showFullMonthGrid || cal.isDate(day, equalTo: displayedMonthAnchor, toGranularity: .month)
+                    let summary = CalendarAlmanacService.summary(for: day, calendar: cal)
+                    let hasItems = scheduledDayKeys.contains(CalendarTimelineView.dayKey(for: day, calendar: cal))
+
+                    FlatCalendarDayCellView(
+                        dayNumber: summary.day,
+                        subtitle: summary.cellSubtitle(mode: holidayMode, showAlmanacLunarFallback: showAlmanacLunar),
+                        isPrimaryHoliday: summary.hasPrimaryHoliday(in: holidayMode),
+                        statutoryStatus: showStatutory ? summary.statutoryStatus : nil,
+                        isSelected: isSelected,
+                        isToday: isToday,
+                        isInDisplayedMonth: inCurrentMonth,
+                        hasScheduledItems: hasItems,
+                        onTap: { onSelectDay(day) }
+                    )
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .flowFlatCard(cornerRadius: 14)
+    }
+
+    private var calendarTopControlRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                stepPeriod(by: -1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 26, height: 26)
+                    .background(Color.primary.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Text(headerPeriodTitle)
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.primary)
+
+            Button {
+                stepPeriod(by: 1)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 26, height: 26)
+                    .background(Color.primary.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            HStack(spacing: 4) {
+                if holidayMode != .off {
+                    statusMicroTag(holidayMode.shortLabel)
+                }
+                if showStatutory {
+                    statusMicroTag("法定休班")
+                }
+                if showAlmanacLunar {
+                    statusMicroTag("黄历")
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func statusMicroTag(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+
+    private var weekdayHeaderRow: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(weekdayHeaders.enumerated()), id: \.offset) { idx, label in
+                Text(label)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(idx >= 5 ? .tertiary : .secondary)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private var headerPeriodTitle: String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月"
+        return f.string(from: showFullMonthGrid ? displayedMonthAnchor : selectedDate)
+    }
+
+    private func stepPeriod(by delta: Int) {
+        let cal = Calendar.current
+        withAnimation(.snappy(duration: 0.2)) {
+            if showFullMonthGrid {
+                if let shifted = cal.date(byAdding: .month, value: delta, to: displayedMonthAnchor) {
+                    displayedMonthAnchor = shifted
+                }
+            } else {
+                if let shifted = cal.date(byAdding: .day, value: delta * 7, to: selectedDate) {
+                    selectedDate = shifted
+                    displayedMonthAnchor = shifted
+                }
+            }
+        }
+    }
+}
+
+private struct FlatCalendarDayCellView: View {
+    let dayNumber: Int
+    let subtitle: String?
+    let isPrimaryHoliday: Bool
+    let statutoryStatus: StatutoryDayStatus?
+    let isSelected: Bool
+    let isToday: Bool
+    let isInDisplayedMonth: Bool
+    let hasScheduledItems: Bool
+    let onTap: () -> Void
+
+    private var numberColor: Color {
+        if isSelected {
+            return FlowTheme.invertedForeground
+        }
+        if isToday {
+            return FlowTheme.coral
+        }
+        return .primary
+    }
+
+    private var subtitleColor: Color {
+        if isSelected {
+            return FlowTheme.invertedForeground.opacity(0.88)
+        }
+        if isPrimaryHoliday {
+            return FlowTheme.inkBlue
+        }
+        return .secondary
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 2) {
+                    Text("\(dayNumber)")
+                        .font(.system(size: 15, weight: (isSelected || isToday) ? .bold : .medium).monospacedDigit())
+                        .foregroundStyle(numberColor)
+
+                    Text(subtitle ?? " ")
+                        .font(.system(size: 9.5, weight: isPrimaryHoliday ? .semibold : .regular))
+                        .foregroundStyle(subtitleColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 3.5, height: 3.5)
+                        .padding(.top, 1)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 2)
+
+                if let stat = statutoryStatus {
+                    Text(stat.badgeText)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(statutoryBadgeColor(stat))
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            statutoryBadgeBackground(stat),
+                            in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        )
+                        .padding(.top, 2)
+                        .padding(.trailing, 2)
+                }
+            }
+            .background(
+                isSelected ? Color.primary : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay {
+                if isToday && !isSelected {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(FlowTheme.coral.opacity(0.45), lineWidth: 1)
+                }
+            }
+            .opacity(isInDisplayedMonth ? 1.0 : 0.34)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var dotColor: Color {
+        guard hasScheduledItems else { return .clear }
+        return isSelected ? FlowTheme.invertedForeground : Color.primary.opacity(0.65)
+    }
+
+    private func statutoryBadgeColor(_ stat: StatutoryDayStatus) -> Color {
+        if isSelected {
+            return FlowTheme.invertedForeground
+        }
+        return stat == .rest ? FlowTheme.emerald : FlowTheme.coral
+    }
+
+    private func statutoryBadgeBackground(_ stat: StatutoryDayStatus) -> Color {
+        if isSelected {
+            return FlowTheme.invertedForeground.opacity(0.18)
+        }
+        return stat == .rest ? FlowTheme.emerald.opacity(0.14) : FlowTheme.coral.opacity(0.14)
+    }
+}
+
+// MARK: - Pure Flat Cultural Holiday & Collapsible Traditional Chinese Almanac Card
+
+private struct FlatCulturalAlmanacCardView: View {
+    let summary: DayCulturalSummary
+    let holidayMode: HolidayDisplayMode
+    let showStatutory: Bool
+    let showAlmanac: Bool
+    @Binding var isExpanded: Bool
+
+    private var visibleHolidays: [String] {
+        summary.visibleHolidays(in: holidayMode)
+    }
+
+    private var activeStatutory: StatutoryDayStatus? {
+        showStatutory ? summary.statutoryStatus : nil
+    }
+
+    var body: some View {
+        if showAlmanac {
+            fullAlmanacFlatCard
+        } else if !visibleHolidays.isEmpty || activeStatutory != nil {
+            compactHolidayOnlyFlatStrip
+        }
+    }
+
+    private var compactHolidayOnlyFlatStrip: some View {
+        HStack(spacing: 8) {
+            if let stat = activeStatutory {
+                statutoryTagPill(stat)
+            }
+
+            ForEach(visibleHolidays, id: \.self) { name in
+                Text(name)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(FlowTheme.inkBlue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(FlowTheme.inkBlue.opacity(0.11), in: Capsule())
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .flowFlatCard(cornerRadius: 12)
+    }
+
+    private var fullAlmanacFlatCard: some View {
+        let alm = summary.almanac
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("农历\(alm.lunarMonthDayText)")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+
+                    Text("\(alm.yearGanzhiAndZodiac) · \(alm.monthGanzhi) · \(alm.dayGanzhi)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    if let stat = activeStatutory {
+                        statutoryTagPill(stat)
+                    }
+
+                    Text(alm.dutyTwelveOfficer)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !visibleHolidays.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(visibleHolidays, id: \.self) { h in
+                            Text(h)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(FlowTheme.inkBlue)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(FlowTheme.inkBlue.opacity(0.11), in: Capsule())
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 12) {
+                HStack(spacing: 5) {
+                    Text("宜")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(FlowTheme.emerald)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(FlowTheme.emerald.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                    Text(alm.auspiciousItems.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Text("忌")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(FlowTheme.coral)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(FlowTheme.coral.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+
+                    Text(alm.inauspiciousItems.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if isExpanded {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 12) {
+                        Text("冲煞：\(alm.clashAndShaText)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("吉神：\(alm.luckyDirectionsText)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("彭祖百忌：\(alm.pengzuTabooText)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .flowFlatCard(cornerRadius: 14)
+    }
+
+    private func statutoryTagPill(_ stat: StatutoryDayStatus) -> some View {
+        let isRest = (stat == .rest)
+        let color = isRest ? FlowTheme.emerald : FlowTheme.coral
+        return Text(isRest ? "法定休假" : "调休上班")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+// MARK: - Top NavigationStack Toolbar (Native iOS 26 / iOS 27 Liquid Glass Toolbar Controls)
 
 private struct CalendarModernToolbarModifier: ViewModifier {
-    @Binding var showGraphicalMonthPicker: Bool
+    @Binding var showFullMonthGrid: Bool
+    @Binding var holidayDisplayMode: HolidayDisplayMode
+    @Binding var showChineseStatutoryHolidays: Bool
+    @Binding var showChineseAlmanac: Bool
     let calendarAuthorized: Bool
     let onJumpToday: () -> Void
     let onSmartSchedule: () -> Void
@@ -476,12 +913,16 @@ private struct CalendarModernToolbarModifier: ViewModifier {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button("今天", action: onJumpToday)
                     Button {
-                        withAnimation(.snappy) { showGraphicalMonthPicker.toggle() }
+                        withAnimation(.snappy(duration: 0.22)) {
+                            showFullMonthGrid.toggle()
+                        }
                     } label: {
-                        Image(systemName: showGraphicalMonthPicker ? "calendar.circle.fill" : "calendar.circle")
+                        Image(systemName: showFullMonthGrid ? "calendar.circle.fill" : "calendar.circle")
                     }
+                    .accessibilityLabel("切换周视图与全月网格")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    culturalSwitchMenu
                     Button(action: onSmartSchedule) {
                         Image(systemName: "wand.and.stars")
                     }
@@ -500,12 +941,15 @@ private struct CalendarModernToolbarModifier: ViewModifier {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button("今天", action: onJumpToday)
                     Button {
-                        withAnimation(.snappy) { showGraphicalMonthPicker.toggle() }
+                        withAnimation(.snappy(duration: 0.22)) {
+                            showFullMonthGrid.toggle()
+                        }
                     } label: {
-                        Image(systemName: showGraphicalMonthPicker ? "calendar.circle.fill" : "calendar.circle")
+                        Image(systemName: showFullMonthGrid ? "calendar.circle.fill" : "calendar.circle")
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    culturalSwitchMenu
                     Button(action: onSmartSchedule) {
                         Image(systemName: "wand.and.stars")
                     }
@@ -516,6 +960,24 @@ private struct CalendarModernToolbarModifier: ViewModifier {
                 }
             }
         }
+    }
+
+    private var culturalSwitchMenu: some View {
+        Menu {
+            Picker("节日显示切换", selection: $holidayDisplayMode) {
+                ForEach(HolidayDisplayMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+
+            Divider()
+
+            Toggle("中国法定节假日（休 / 班）", isOn: $showChineseStatutoryHolidays)
+            Toggle("传统黄历（农历 / 宜忌 / 节气）", isOn: $showChineseAlmanac)
+        } label: {
+            Image(systemName: "globe.asia.australia")
+        }
+        .accessibilityLabel("节日、法定调休与黄历显示设置")
     }
 
     private var actionsMenu: some View {
@@ -545,7 +1007,7 @@ private func timeRangeString(start: Date, end: Date) -> String {
     return "\(f.string(from: start))–\(f.string(from: end))"
 }
 
-/// High-performance 120fps draggable & resizable timeline card: mutates local @State during gesture and commits once onEnded.
+/// High-performance 120fps draggable & resizable timeline card using pure flat surface styling.
 private struct DraggableTimelineBlockView: View {
     let block: TimeBlock
     let hourHeight: CGFloat
@@ -619,10 +1081,10 @@ private struct DraggableTimelineBlockView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(height: cardHeight)
-            .flowGlassCard(cornerRadius: 11, interactive: true)
+            .flowFlatCard(cornerRadius: 11, hasBorder: false)
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isInteracting ? 0.38 : 0.10), lineWidth: isInteracting ? 1.4 : 0.8)
+                    .strokeBorder(Color.primary.opacity(isInteracting ? 0.36 : 0.08), lineWidth: isInteracting ? 1.3 : 0.6)
             )
             .onTapGesture(perform: onEdit)
             .gesture(
@@ -643,7 +1105,7 @@ private struct DraggableTimelineBlockView: View {
 
             // Bottom Resize Handle (15-min duration snap)
             Capsule()
-                .fill(Color.primary.opacity(0.24))
+                .fill(Color.primary.opacity(0.22))
                 .frame(width: 28, height: 4)
                 .padding(.bottom, 3)
                 .contentShape(Rectangle().inset(by: -10))
@@ -663,7 +1125,7 @@ private struct DraggableTimelineBlockView: View {
                         }
                 )
         }
-        .scaleEffect(isInteracting ? 1.015 : 1.0)
+        .scaleEffect(isInteracting ? 1.012 : 1.0)
         .zIndex(isInteracting ? 5 : 1)
         .padding(.leading, 58)
         .padding(.trailing, 16)
@@ -718,7 +1180,7 @@ private struct ComparisonStatBox: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .flowGlassCard(cornerRadius: 12)
+        .flowFlatCard(cornerRadius: 12)
     }
 }
 
@@ -734,7 +1196,7 @@ private struct EmptyColumnPlaceholder: View {
             .padding(.vertical, 28)
             .padding(.horizontal, 8)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                     .foregroundStyle(Color.secondary.opacity(0.28))
             )
@@ -771,7 +1233,7 @@ private struct PlannedBlockCompactCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .flowGlassCard(cornerRadius: 11)
+        .flowFlatCard(cornerRadius: 11)
         .onTapGesture(perform: onTapEdit)
     }
 }
@@ -808,7 +1270,7 @@ private struct ActualSessionCompactCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .flowGlassCard(cornerRadius: 11)
+        .flowFlatCard(cornerRadius: 11)
     }
 }
 

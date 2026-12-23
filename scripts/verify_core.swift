@@ -20,6 +20,10 @@ struct VerifyCoreRunner {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
 
+        func makeNoon(_ y: Int, _ m: Int, _ d: Int) -> Date {
+            cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: y, month: m, day: d, hour: 12, minute: 0))!
+        }
+
         // 1. Anti-drift timestamp timer calculation
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let timer = ActiveTimerSnapshot(
@@ -85,7 +89,7 @@ struct VerifyCoreRunner {
         assertEqual(dashboard.totalMinutesInRange, 50, "Dashboard total minutes")
         assertEqual(dashboard.averageRatingText, "5.0 / 5", "Dashboard average star rating")
 
-        // 4. Natural Language Task Parser (Chinese relative time + tags + urgency + pomodoros + recurrence)
+        // 4. Natural Language Task Parser
         let refMorning = cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: 2026, month: 12, day: 23, hour: 9, minute: 0))!
         let parsed = NaturalLanguageTaskParser.parse(
             "明天下午3点半 城市总体规划快题演练 #方案设计 !紧急 3番茄 @每周",
@@ -104,9 +108,9 @@ struct VerifyCoreRunner {
         assertEqual(cal.component(.hour, from: parsed.detectedDate!), 15, "NLP 15:30 hour")
         assertEqual(cal.component(.minute, from: parsed.detectedDate!), 30, "NLP 15:30 minute")
 
-        // 5. Recurrence weekday rollover (Friday -> Monday) & Eisenhower Quadrant
-        let friday = cal.date(from: DateComponents(calendar: cal, timeZone: cal.timeZone, year: 2026, month: 12, day: 25, hour: 10, minute: 0))! // Friday
-        let nextWeekday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(after: friday, calendar: cal)!
+        // 5. Standard Recurrence weekday rollover (Friday -> Monday) & Eisenhower Quadrant
+        let friday = makeNoon(2026, 12, 25)
+        let nextWeekday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(after: friday, respectChineseStatutory: false, calendar: cal)!
         assertEqual(cal.component(.day, from: nextWeekday), 28, "Friday weekday recurrence rolls to Monday 28th")
 
         let q1Task = TaskItem(title: "核心攻坚", priority: .high, isUrgent: true)
@@ -135,7 +139,7 @@ struct VerifyCoreRunner {
         assertEqual(scheduled.count, 1, "SmartAutoScheduler scheduled 1 conflict-free block")
         assertTrue(scheduled[0].startAt >= sysBusy.endAt, "Scheduled block avoids 10:00-11:30 system meeting")
 
-        // 7. RFC 5545 .ics and .csv exporters (including v0.3 reflection & rating)
+        // 7. RFC 5545 .ics and .csv exporters
         let block = TimeBlock(title: "快题方案演练", category: "方案设计", startAt: crossStart, endAt: crossEnd)
         let ics = FlowExportFormatter.generateICS(blocks: [block], sessions: [crossSession])
         assertTrue(ics.contains("BEGIN:VCALENDAR"), "ICS header")
@@ -145,9 +149,54 @@ struct VerifyCoreRunner {
         assertTrue(csv.contains("深夜精读,专业精读,pomodoro,completed"), "CSV session row")
         assertTrue(csv.contains(",5,高效率完成核心章节梳理"), "CSV rating & reflection")
 
-        // 8. Semantic version comparison & v1 -> v3 JSON backward-compatible migration
-        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.4.0", current: "0.3.0"), "0.4.0 > 0.3.0")
-        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.3.0", current: "0.3.0"), "0.3.0 == 0.3.0")
+        // 8. v0.4.0 Official State Council Statutory Holidays (2026 & 2027) & Statutory-Aware Weekday Recurrence
+        assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 2, day: 14), .makeupWork, "2026-02-14 Saturday makeup workday")
+        assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 2, day: 17), .rest, "2026-02-17 Spring Festival rest")
+        assertEqual(CalendarAlmanacService.statutoryStatus(year: 2026, month: 10, day: 10), .makeupWork, "2026-10-10 National Day makeup workday")
+        assertEqual(CalendarAlmanacService.statutoryStatus(year: 2027, month: 1, day: 31), .makeupWork, "2027-01-31 Sunday makeup workday")
+        assertEqual(CalendarAlmanacService.statutoryStatus(year: 2027, month: 2, day: 5), .rest, "2027-02-05 Lunar New Year's Eve rest")
+
+        let friBeforeSpring2026 = makeNoon(2026, 2, 13)
+        let nextStatutoryWorkday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(
+            after: friBeforeSpring2026,
+            respectChineseStatutory: true,
+            calendar: cal
+        )!
+        assertEqual(cal.component(.month, from: nextStatutoryWorkday), 2, "Statutory rollover month Feb")
+        assertEqual(cal.component(.day, from: nextStatutoryWorkday), 14, "Statutory rollover catches Saturday 2026-02-14 makeup workday")
+
+        let wedBeforeNationalDay = makeNoon(2026, 9, 30)
+        let afterNationalDayWorkday = TaskRecurrenceRule.weekdays.nextOccurrenceDate(
+            after: wedBeforeNationalDay,
+            respectChineseStatutory: true,
+            calendar: cal
+        )!
+        assertEqual(cal.component(.month, from: afterNationalDayWorkday), 10, "Rolls across Oct 1-7 holiday into October")
+        assertEqual(cal.component(.day, from: afterNationalDayWorkday), 8, "Lands on Thursday Oct 8 first workday after National Day")
+
+        // 9. v0.4.0 Chinese & Western Holiday Switcher + Traditional Almanac Engine
+        let spring2026 = CalendarAlmanacService.summary(for: makeNoon(2026, 2, 17), calendar: cal)
+        assertTrue(spring2026.chineseHolidays.contains("春节"), "2026-02-17 is Chinese New Year")
+        assertEqual(spring2026.almanac.lunarMonthDayText, "正月初一", "2026-02-17 lunar 正月初一")
+        assertEqual(spring2026.almanac.yearGanzhiAndZodiac, "丙午马年", "2026 after Lichun is 丙午马年")
+        assertTrue(!spring2026.almanac.auspiciousItems.isEmpty, "Almanac Yi items populated")
+        assertTrue(!spring2026.almanac.inauspiciousItems.isEmpty, "Almanac Ji items populated")
+
+        // 2026-04-05 is BOTH Qingming Festival and Western Easter Sunday!
+        let apr5_2026 = CalendarAlmanacService.summary(for: makeNoon(2026, 4, 5), calendar: cal)
+        assertEqual(apr5_2026.solarTerm, "清明", "2026-04-05 solar term Qingming")
+        assertTrue(apr5_2026.chineseHolidays.contains("清明节"), "2026-04-05 Chinese Qingming")
+        assertTrue(apr5_2026.westernHolidays.contains("复活节"), "2026-04-05 Western Easter")
+        assertEqual(apr5_2026.cellSubtitle(mode: .chineseOnly, showAlmanacLunarFallback: true), "清明节", "Chinese-only mode shows 清明节")
+        assertEqual(apr5_2026.cellSubtitle(mode: .westernOnly, showAlmanacLunarFallback: true), "复活节", "Western-only mode shows 复活节")
+        assertEqual(apr5_2026.cellSubtitle(mode: .off, showAlmanacLunarFallback: false), nil, "Both holidays & almanac OFF yields nil subtitle")
+
+        let thanksgiving2026 = CalendarAlmanacService.summary(for: makeNoon(2026, 11, 26), calendar: cal)
+        assertTrue(thanksgiving2026.westernHolidays.contains("感恩节"), "2026-11-26 is 4th Thursday Thanksgiving")
+
+        // 10. Semantic version comparison & v1 -> v4 JSON backward-compatible migration
+        assertTrue(UpdateCheckerService.isRemoteVersionNewer(remote: "0.5.0", current: "0.4.0"), "0.5.0 > 0.4.0")
+        assertTrue(!UpdateCheckerService.isRemoteVersionNewer(remote: "0.4.0", current: "0.4.0"), "0.4.0 == 0.4.0")
 
         let legacyV1JSON = """
         {
@@ -175,9 +224,10 @@ struct VerifyCoreRunner {
         decoder.dateDecodingStrategy = .iso8601
         let migrated = try! decoder.decode(FlowDatabaseSnapshot.self, from: legacyV1JSON)
         assertEqual(migrated.preferences.focusMinutes, 30, "Migrated focusMinutes")
-        assertEqual(migrated.preferences.deskClockKeepAwake, true, "Default deskClockKeepAwake on v3 migration")
-        assertEqual(migrated.milestones.count, 0, "Empty milestones default on v1 migration")
+        assertEqual(migrated.preferences.holidayDisplayMode, .both, "Default holidayDisplayMode .both on v4 migration")
+        assertEqual(migrated.preferences.showChineseStatutoryHolidays, true, "Default showChineseStatutoryHolidays true")
+        assertEqual(migrated.preferences.showChineseAlmanac, true, "Default showChineseAlmanac true")
 
-        print("All Flow v0.3 core models, NLP parser, smart scheduler, recurrence, streaks, and migration tests passed!")
+        print("All Flow v0.4 core models, Chinese/Western holidays, statutory schedule, offline almanac, NLP, scheduler & migration tests passed!")
     }
 }

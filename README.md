@@ -1,21 +1,21 @@
-# Flow — Apple Liquid Glass Native Focus & Timeblocking (iOS / iPadOS)
+# Flow — Pure Monochrome iOS & iPadOS Productivity Suite (v0.4.0)
 
-**Flow (`v0.3.0`)** 是一款专为 **iPhone 与 iPad** 打造的极简黑白高质感待办、24h 日历时间块与抗漂移番茄心流工具。全系基于苹果最新 **iOS 26 / iOS 27 SDK (Liquid Glass)** 原生控件构建，并采用 **Swift `@Observable` 零轮询架构** 实现 120fps ProMotion 丝滑响应。
+Flow 是一款专为 **iPhone 与 iPad** 打造的极简黑白高对比度时间管理应用，深度集成**待办清单（四象限/自然语言速记）**、**人文日历（中外节日/法定调休/传统黄历/24h 时间轴）**、**番茄心流计时（灵动岛/控制中心组件/常亮桌面钟）**与**专注统计（A4 矢量复盘 PDF）**。
 
-## v0.3.0 核心升级
+## v0.4.0 核心升级
 
-1. **苹果最新 iOS 26 / iOS 27 原生 Liquid Glass 控件**
-   - 编译链路全面切换至 `macos-26-intel` 最新 Xcode 26.6 / 27 SDK（显式关闭 `UIDesignRequiresCompatibility` 旧版兼容层）。
-   - 采用原生 `Tab(...)`、向下滚动自动收缩标签栏 `.tabBarMinimizeBehavior(.onScrollDown)`、原生底部悬浮计时舱 `.tabViewBottomAccessory`、`GlassEffectContainer`、`.glassEffect()`、`.buttonStyle(.glassProminent)` 与 `ToolbarSpacer`。
-2. **120fps 极致流畅度重构**
-   - **零 1Hz 全局重绘**：彻底移除旧版 `ObservableObject` 每秒广播的 `store.now` 定时器，改为精准异步截止唤醒 + 叶节点局部 `TimelineView`，静态表盘采用 `.drawingGroup()` Metal 硬件加速。
-   - **零主线程 I/O 阻塞**：交互操作采用 O(1) 内存瞬时响应 + 350ms 异步防抖落盘，`EventKit` 日历查询移至后台线程，统计面板按 `dataRevision` 记忆化缓存，A4 PDF 与 3x 海报改为按需渲染。
-3. **自然语言智能捕获与手势时间轴**
-   - 支持一句话速记（如 `明天下午3点半 方案推敲 #方案设计 !紧急 3番茄 @每周`）实时解析时间、分类、优先级、番茄数与重复周期，并自动排入 24h 时间轴。
-   - 24h 时间轴支持手指直接上下拖拽改期（15 分钟磁吸触感反馈）、底部手柄拉伸时长、双指捏合缩放密度，以及避开系统日程的一键 **智能排期**。
-4. **艾森豪威尔四象限、重复任务与目标倒数日**
-   - 待办页支持一键切换清单列表与 2×2 四象限矩阵；支持每天/工作日/每周自动滚动生成下一周期任务；顶部置顶重要目标倒数日（同步至桌面与锁屏小组件）。
-5. **横屏常亮桌面时钟、闪念速记与心流星级复盘**
-   - 手机横放或一键进入全屏纯黑常亮桌面时钟（StandBy 风格）；专注途中支持免打断闪念速记并一键转待办；专注完成后支持 1–5 星心流评分与一句话复盘。
-6. **主屏交互式小组件、A4 矢量 PDF 周报与面容 ID 隐私锁**
-   - 桌面小组件支持免打开 App 直接勾选完成首要待办与启动专注；统计页支持周环比双线趋势图与原生 `UIGraphicsPDFRenderer` A4 复盘报告导出；“我的”页新增 Face ID / 密码隐私锁与本地自动快照时光机。
+1. **顶底原生玻璃 · 内页纯粹扁平**：
+   - 严格仅在底部原生 `TabView`（含滚动自动收缩与悬浮迷你计时舱）及顶部 `NavigationStack` 功能键调用 Apple 原生 Liquid Glass 控件。
+   - 所有页面内容区（待办清单与四象限、日历网格与 24h 时间块、专注控制按钮与白噪音面板、统计图表卡片、面容 ID 隐私遮罩）统一采用与“待办 / 我的”一致的零模糊纯净扁平化设计，视觉清爽统一且保持 120fps 满帧滑动。
+2. **日历中外节日自由切换**：
+   - 自定义扁平化 7 日周视图与可展开 42 格全月网格，支持在日历右上角菜单直接切换 **中国节日 / 西方节日 / 中西方合并 / 关闭节日** 四种模式。
+3. **中国法定节假日“休 / 班”角标与工作日联动（独立开关）**：
+   - 内置 2026–2027 国务院官方节假日放假与周末调休安排，右上角清晰标注 `休` / `班` 微角标，并与“工作日”周期重复待办智能联动（自动跳过法定休假并识别调休上班日）。
+4. **离线传统黄历引擎（独立开关）**：
+   - 基于 Apple 原生 `Calendar(identifier: .chinese)` 与传统历法离线计算农历月日、二十四节气、干支纪年/月/日、建除十二直、`宜 / 忌`、冲煞、吉神方位与彭祖百忌，支持点击折叠展开或一键关闭。
+5. **iOS 控制中心一键专注组件 (`ControlWidget`)**：
+   - 新增 `FlowFocusControlWidget`，可添加至 iOS 控制中心、锁屏底部快捷按钮或操作按钮（Action Button）。
+
+## 云端自动构建 IPA
+
+推送至 GitHub `main` 分支或 `v*` 标签即可触发 `.github/workflows/build-ipa.yml`（基于 `macos-26-intel` 与 `Xcode 26.6+` 原生 SDK，约 3 分钟自动执行单元测试并发布 `Flow.ipa` 至 GitHub Releases）。

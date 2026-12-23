@@ -48,7 +48,7 @@ struct PomodoroView: View {
 
                     statusAndCycleRow
 
-                    nativeLiquidGlassControlButtons
+                    flatFocusControlButtons
 
                     quickUtilityPillsRow
 
@@ -147,7 +147,7 @@ struct PomodoroView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .flowGlassCapsule(interactive: true)
+            .flowFlatCapsule()
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 20)
@@ -169,126 +169,120 @@ struct PomodoroView: View {
         }
     }
 
-    private var nativeLiquidGlassControlButtons: some View {
-        FlowGlassGroup(spacing: 14) {
-            switch store.activeTimer.phase {
-            case .idle:
-                Button {
-                    store.startTimerPhase()
-                } label: {
-                    Label("开始专注", systemImage: "play.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .flowProminentButtonStyle()
-                .controlSize(.large)
-                .padding(.horizontal, 32)
-
-            case .focusing:
-                HStack(spacing: 12) {
-                    Button {
-                        store.pauseTimer()
-                    } label: {
-                        Label("暂停", systemImage: "pause.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .flowGlassButtonStyle()
-                    .controlSize(.large)
-
-                    Button {
-                        store.finishOrStopActiveTimer(markCompleted: true)
-                    } label: {
-                        Label("完成本轮", systemImage: "checkmark")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .flowProminentButtonStyle()
-                    .controlSize(.large)
-                }
-                .padding(.horizontal, 28)
-
-            case .paused:
-                HStack(spacing: 12) {
-                    Button {
-                        store.resumeTimer()
-                    } label: {
-                        Label("继续", systemImage: "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .flowProminentButtonStyle()
-                    .controlSize(.large)
-
-                    Button(role: .destructive) {
-                        store.finishOrStopActiveTimer(markCompleted: false)
-                    } label: {
-                        Label("结束", systemImage: "xmark")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .flowGlassButtonStyle()
-                    .controlSize(.large)
-                }
-                .padding(.horizontal, 28)
-
-            case .shortBreak, .longBreak:
-                HStack(spacing: 12) {
-                    Button {
-                        store.pauseTimer()
-                    } label: {
-                        Label("暂停休息", systemImage: "pause.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .flowGlassButtonStyle()
-                    .controlSize(.large)
-
-                    Button {
-                        store.skipBreak()
-                    } label: {
-                        Label("跳过休息", systemImage: "forward.end.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .flowProminentButtonStyle()
-                    .controlSize(.large)
-                }
-                .padding(.horizontal, 28)
+    @ViewBuilder
+    private var flatFocusControlButtons: some View {
+        switch store.activeTimer.phase {
+        case .idle:
+            Button {
+                store.startTimerPhase()
+            } label: {
+                Label("开始专注", systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
             }
+            .flowFlatPrimaryButton(cornerRadius: 14)
+            .padding(.horizontal, 32)
+
+        case .focusing:
+            HStack(spacing: 12) {
+                Button {
+                    store.pauseTimer()
+                } label: {
+                    Label("暂停", systemImage: "pause.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                }
+                .flowFlatSecondaryButton(cornerRadius: 14)
+
+                Button {
+                    store.finishOrStopActiveTimer(markCompleted: true)
+                } label: {
+                    Label("完成本轮", systemImage: "checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                }
+                .flowFlatPrimaryButton(cornerRadius: 14)
+            }
+            .padding(.horizontal, 28)
+
+        case .paused:
+            HStack(spacing: 12) {
+                Button {
+                    store.resumeTimer()
+                } label: {
+                    Label("继续", systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                }
+                .flowFlatPrimaryButton(cornerRadius: 14)
+
+                Button(role: .destructive) {
+                    store.finishOrStopActiveTimer(markCompleted: false)
+                } label: {
+                    Label("结束", systemImage: "xmark")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                }
+                .flowFlatSecondaryButton(cornerRadius: 14)
+            }
+            .padding(.horizontal, 28)
+
+        case .shortBreak, .longBreak:
+            HStack(spacing: 12) {
+                Button {
+                    store.pauseTimer()
+                } label: {
+                    Label("暂停休息", systemImage: "pause.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                }
+                .flowFlatSecondaryButton(cornerRadius: 14)
+
+                Button {
+                    store.skipBreak()
+                } label: {
+                    Label("跳过休息", systemImage: "forward.end.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                }
+                .flowFlatPrimaryButton(cornerRadius: 14)
+            }
+            .padding(.horizontal, 28)
         }
     }
 
     private var quickUtilityPillsRow: some View {
         let pendingNotesCount = store.scratchpadEntries.filter { !$0.convertedToTask }.count
-        return FlowGlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    showingScratchpadSheet = true
-                } label: {
-                    Label(
-                        pendingNotesCount > 0 ? "闪念速记 (\(pendingNotesCount))" : "闪念速记",
-                        systemImage: "note.text.badge.plus"
-                    )
-                    .font(.caption.weight(.semibold))
-                }
-                .flowGlassButtonStyle()
-
-                Button {
-                    store.isDeskClockPresented = true
-                } label: {
-                    Label("常亮桌面钟", systemImage: "deskclock")
-                        .font(.caption.weight(.semibold))
-                }
-                .flowGlassButtonStyle()
+        return HStack(spacing: 10) {
+            Button {
+                showingScratchpadSheet = true
+            } label: {
+                Label(
+                    pendingNotesCount > 0 ? "闪念速记 (\(pendingNotesCount))" : "闪念速记",
+                    systemImage: "note.text.badge.plus"
+                )
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
             }
+            .flowFlatSecondaryButton(cornerRadius: 10)
+
+            Button {
+                store.isDeskClockPresented = true
+            } label: {
+                Label("常亮桌面钟", systemImage: "deskclock")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+            }
+            .flowFlatSecondaryButton(cornerRadius: 10)
         }
     }
 
@@ -329,7 +323,7 @@ struct PomodoroView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
         .padding(.horizontal, 20)
     }
 
@@ -352,7 +346,7 @@ struct PomodoroView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
-                    .flowGlassCard(cornerRadius: 12)
+                    .flowFlatCard(cornerRadius: 12)
             } else {
                 ForEach(todayList.prefix(5)) { session in
                     VStack(alignment: .leading, spacing: 4) {
@@ -381,7 +375,7 @@ struct PomodoroView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .flowGlassCard(cornerRadius: 12)
+                    .flowFlatCard(cornerRadius: 12)
                 }
             }
         }
@@ -546,7 +540,9 @@ private struct FocusScratchpadSheet: View {
                                         store.convertScratchpadToTask(item.id)
                                     }
                                     .font(.caption.weight(.semibold))
-                                    .flowGlassButtonStyle()
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .flowFlatSecondaryButton(cornerRadius: 8)
                                 }
                             }
                             .swipeActions {

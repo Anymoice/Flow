@@ -16,7 +16,7 @@ public enum FlowTheme {
         #endif
     }
 
-    /// Subtle Apple semantic accents for status indicators & multi-series charts
+    /// Subtle Apple semantic accents for status indicators, statutory badges & multi-series charts
     #if canImport(UIKit)
     public static let inkBlue = Color(uiColor: .systemBlue)
     public static let coral = Color(uiColor: .systemRed)
@@ -93,72 +93,114 @@ public enum FlowTheme {
     }
 }
 
-// MARK: - iOS 26 / iOS 27 Native Liquid Glass Component Wrappers
+// MARK: - v0.4 Pure Flat Content Design System (Matching To-Do & Me Pages)
+// Note: Native Apple Liquid Glass is strictly reserved for the top NavigationStack toolbar action buttons
+// and the bottom TabView / tabViewBottomAccessory. All in-page content uses crisp, zero-blur flat surfaces.
 
-public struct FlowGlassGroup<Content: View>: View {
-    public var spacing: CGFloat?
-    @ViewBuilder public var content: () -> Content
+public struct FlowFlatPrimaryButtonStyle: ButtonStyle {
+    public var cornerRadius: CGFloat
 
-    public init(spacing: CGFloat? = 12, @ViewBuilder content: @escaping () -> Content) {
-        self.spacing = spacing
-        self.content = content
+    public init(cornerRadius: CGFloat = 12) {
+        self.cornerRadius = cornerRadius
     }
 
-    public var body: some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content()
-            }
-        } else {
-            content()
-        }
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(FlowTheme.invertedForeground)
+            .background(
+                Color.primary.opacity(configuration.isPressed ? 0.82 : 1.0),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .scaleEffect(configuration.isPressed ? 0.988 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+public struct FlowFlatSecondaryButtonStyle: ButtonStyle {
+    public var cornerRadius: CGFloat
+
+    public init(cornerRadius: CGFloat = 12) {
+        self.cornerRadius = cornerRadius
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        configuration.label
+            .foregroundStyle(.primary)
+            .background(
+                flatSurfaceFill.opacity(configuration.isPressed ? 0.72 : 1.0),
+                in: shape
+            )
+            .overlay(
+                shape.strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6)
+            )
+            .scaleEffect(configuration.isPressed ? 0.988 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+
+    private var flatSurfaceFill: Color {
+        #if canImport(UIKit)
+        return Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        return Color.gray.opacity(0.14)
+        #endif
     }
 }
 
 public extension View {
-    /// Applies Apple's native Liquid Glass surface on iOS 26 / iOS 27+, with clean grouped background fallback on earlier iOS.
+    /// Crisp flat card matching the `.insetGrouped` rows of To-Do & Me (zero blur, zero offscreen compositing).
     @ViewBuilder
-    func flowGlassCard(cornerRadius: CGFloat = 14, interactive: Bool = false) -> some View {
+    func flowFlatCard(cornerRadius: CGFloat = 14, hasBorder: Bool = true) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        } else {
-            #if canImport(UIKit)
-            self.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-            #else
-            self.background(.regularMaterial, in: shape)
-            #endif
-        }
+        #if canImport(UIKit)
+        self
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            .overlay {
+                if hasBorder {
+                    shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                }
+            }
+        #else
+        self
+            .background(Color.gray.opacity(0.12), in: shape)
+            .overlay {
+                if hasBorder {
+                    shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                }
+            }
+        #endif
     }
 
-    /// Applies Apple's native Liquid Glass capsule pill on iOS 26 / iOS 27+.
+    /// Crisp flat capsule pill matching To-Do & Me flat tags (zero blur).
     @ViewBuilder
-    func flowGlassCapsule(interactive: Bool = false) -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: Capsule())
-        } else {
-            self.background(.regularMaterial, in: Capsule())
-        }
+    func flowFlatCapsule(hasBorder: Bool = true) -> some View {
+        #if canImport(UIKit)
+        self
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+            .overlay {
+                if hasBorder {
+                    Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                }
+            }
+        #else
+        self
+            .background(Color.gray.opacity(0.12), in: Capsule())
+            .overlay {
+                if hasBorder {
+                    Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                }
+            }
+        #endif
     }
 
-    /// Applies Apple's native `.glassProminent` button style on iOS 26 / iOS 27+.
-    @ViewBuilder
-    func flowProminentButtonStyle() -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.buttonStyle(.glassProminent)
-        } else {
-            self.buttonStyle(.borderedProminent)
-        }
+    /// Pure flat monochrome primary filled button style.
+    func flowFlatPrimaryButton(cornerRadius: CGFloat = 12) -> some View {
+        self.buttonStyle(FlowFlatPrimaryButtonStyle(cornerRadius: cornerRadius))
     }
 
-    /// Applies Apple's native `.glass` secondary button style on iOS 26 / iOS 27+.
-    @ViewBuilder
-    func flowGlassButtonStyle() -> some View {
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self.buttonStyle(.glass)
-        } else {
-            self.buttonStyle(.bordered)
-        }
+    /// Pure flat secondary card-surface button style.
+    func flowFlatSecondaryButton(cornerRadius: CGFloat = 12) -> some View {
+        self.buttonStyle(FlowFlatSecondaryButtonStyle(cornerRadius: cornerRadius))
     }
 }
 

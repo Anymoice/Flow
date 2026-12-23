@@ -158,7 +158,7 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
     }
 
     private var heatmapCardSection: some View {
@@ -204,7 +204,7 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
     }
 
     private var categoryBreakdownCardSection: some View {
@@ -252,7 +252,7 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
     }
 
     private var hourlyInteractiveChartSection: some View {
@@ -307,7 +307,7 @@ struct AnalyticsView: View {
             .frame(height: 156)
         }
         .padding(14)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
     }
 
     private var calibrationCardSection: some View {
@@ -353,7 +353,7 @@ struct AnalyticsView: View {
             }
         }
         .padding(14)
-        .flowGlassCard(cornerRadius: 16)
+        .flowFlatCard(cornerRadius: 14)
     }
 }
 
@@ -374,7 +374,7 @@ private struct KPICard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .flowGlassCard(cornerRadius: 14)
+        .flowFlatCard(cornerRadius: 14)
     }
 }
 
@@ -562,7 +562,7 @@ private struct FocusReportPosterCard: View {
                 }
             }
 
-            Text("Built with Apple Native Liquid Glass SwiftUI · Flow v0.3")
+            Text("Flow v0.4 · Apple Native SwiftUI Monochrome Flat Edition")
                 .font(.caption2)
                 .foregroundStyle(Color.white.opacity(0.45))
                 .padding(.top, 4)

@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "macOS Runner (macos-26-intel starts in 1s with native Xcode 26.6 Liquid Glass SDK)"
+        description: "macOS Runner (macos-26-intel starts in 1s with native Xcode 26.6+ Liquid Glass SDK)"
         required: false
         default: "macos-26-intel"
         type: choice
@@ -30,7 +30,7 @@ env:
 
 jobs:
   build-ipa:
-    name: Build Unsigned Flow.ipa (v0.3 Liquid Glass & 120fps Edition)
+    name: Build Unsigned Flow.ipa (v0.4 Flat UI, Holidays & Almanac Edition)
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
@@ -52,11 +52,12 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Verify Core Models, Natural Language Parser, Smart Scheduler & Analytics Tests
+      - name: Verify Core Models, Cultural Almanac, Statutory Holidays, NLP & Analytics Tests
         run: |
           swiftc \
             Flow/Core/Models.swift \
             Flow/Core/AnalyticsEngine.swift \
+            Flow/Services/CalendarAlmanacService.swift \
             Flow/Services/NaturalLanguageService.swift \
             Flow/Services/UpdateCheckerService.swift \
             scripts/verify_core.swift \
@@ -147,18 +148,18 @@ jobs:
           path: Flow.ipa
           if-no-files-found: error
 
-      - name: Publish Flow.ipa (v0.3.0) to GitHub Releases
+      - name: Publish Flow.ipa (v0.4.0) to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
           if [[ "$TAG_NAME" != v* ]]; then
-            TAG_NAME="v0.3.0"
+            TAG_NAME="v0.4.0"
           fi
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" Flow.ipa --clobber
           else
             gh release create "$TAG_NAME" Flow.ipa \
-              --title "Flow ${TAG_NAME} — Apple Liquid Glass & 120fps Smoothness Edition" \
-              --notes "Flow v0.3.0 全面适配苹果最新 iOS 26 / iOS 27 原生 Liquid Glass 控件与 SDK，并重构为 Swift @Observable 零轮询 120fps 高流畅度架构：支持自然语言智能任务解析与自动排期、24h 时间轴手势拖拽/拉伸/双指缩放与一键智能排期、周期重复待办、艾森豪威尔四象限矩阵、目标倒数日、横屏常亮桌面时钟、专注防打断闪念速记、心流星级复盘、主屏交互式小组件、A4 矢量黑白复盘报告 PDF 导出、面容 ID 隐私锁与本地自动快照时光机。"
+              --title "Flow ${TAG_NAME} — Pure Flat UI, Holidays, Statutory Schedule & Almanac Edition" \
+              --notes "Flow v0.4.0 视觉层级重构与人文日历升级：1) 严格仅在底部原生 TabBar（含悬浮计时舱）与顶部导航功能键调用 Apple 原生 Liquid Glass，所有内页卡片、时间块、专注按钮与统计图表统一为与“待办/我的”一致的零模糊纯净黑白扁平化设计；2) 日历新增扁平化周视图与可展开 42 格月网格，支持中国节日/西方节日/中西方合并/关闭四档即时切换；3) 内置 2026–2027 国务院官方节假日与调休安排（“休 / 班”角标独立开关，并联动“工作日”周期任务自动跳过法定假日及包含调休上班日）；4) 内置离线传统黄历引擎（干支纪年/二十四节气/建除十二直/宜忌/冲煞/吉神方位/彭祖百忌，支持独立开启与关闭）；5) 新增 iOS 控制中心/锁屏/操作按钮一键专注 ControlWidget。"
           fi

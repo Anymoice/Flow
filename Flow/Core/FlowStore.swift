@@ -94,6 +94,7 @@ public final class FlowStore {
     private let legacyStorageFileName = "flow_state_v1.json"
     private let v2MetaStorageFileName = "flow_state_v2_meta.json"
     private let v3MetaStorageFileName = "flow_state_v3_meta.json"
+    private let v4MetaStorageFileName = "flow_state_v4_meta.json"
     private let appearanceStorageKey = "com.anymoice.flow.appearanceMode"
     private let notificationIdentifier = "com.anymoice.flow.timer.phaseEnd"
 
@@ -152,6 +153,10 @@ public final class FlowStore {
         documentsDirectory.appendingPathComponent(v3MetaStorageFileName)
     }
 
+    private var v4MetaStorageURL: URL {
+        documentsDirectory.appendingPathComponent(v4MetaStorageFileName)
+    }
+
     // MARK: - Fast O(1) Derived Caches
 
     private func rebuildFastLookupCaches() {
@@ -193,7 +198,7 @@ public final class FlowStore {
         cachedPomodorosByTask[taskId, default: 0]
     }
 
-    // MARK: - System Integrations & Widget / Shortcut Action Bridge
+    // MARK: - System Integrations & Widget / Control Center / Shortcut Action Bridge
 
     private func configureSystemIntegrations() {
         SystemIntegrationService.shared.registerInteractiveNotificationCategories()
@@ -232,7 +237,7 @@ public final class FlowStore {
     public func consumePendingShortcutAndWidgetActions() {
         let defaults = UserDefaults.standard
 
-        // 1. Shortcut quick task (parsed through v0.3 Natural Language engine!)
+        // 1. Shortcut quick task (parsed through Natural Language engine)
         if let quickRaw = defaults.string(forKey: FlowPendingIntentBridge.pendingQuickTaskKey),
            !quickRaw.isEmpty {
             defaults.removeObject(forKey: FlowPendingIntentBridge.pendingQuickTaskKey)
@@ -261,7 +266,7 @@ public final class FlowStore {
             }
         }
 
-        // 4. Interactive Home Screen Widget focus toggle
+        // 4. Interactive Home Screen Widget & Control Center Widget focus toggle
         if FlowWidgetActionBridge.consumeFocusToggleRequest() {
             selectedTab = .timer
             switch activeTimer.phase {
@@ -320,14 +325,14 @@ public final class FlowStore {
         }
     }
 
-    // MARK: - Non-Blocking Debounced Persistence & SwiftData Migration
+    // MARK: - Non-Blocking Debounced Persistence & SwiftData Migration (v4 -> v3 -> v2 -> v1)
 
     private func loadFromSwiftDataOrMigrate() {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
         var loadedSnapshot: FlowDatabaseSnapshot?
-        for candidateURL in [v3MetaStorageURL, v2MetaStorageURL, legacyStorageURL] {
+        for candidateURL in [v4MetaStorageURL, v3MetaStorageURL, v2MetaStorageURL, legacyStorageURL] {
             if FileManager.default.fileExists(atPath: candidateURL.path),
                let data = try? Data(contentsOf: candidateURL),
                let snap = try? decoder.decode(FlowDatabaseSnapshot.self, from: data) {
@@ -405,7 +410,7 @@ public final class FlowStore {
         swiftDataRepo?.syncAll(tasks: tasks, blocks: timeBlocks, sessions: sessions)
 
         let metaSnapshot = FlowDatabaseSnapshot(
-            schemaVersion: 3,
+            schemaVersion: 4,
             profile: profile,
             tasks: swiftDataRepo == nil ? tasks : [],
             timeBlocks: swiftDataRepo == nil ? timeBlocks : [],
@@ -419,7 +424,7 @@ public final class FlowStore {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(metaSnapshot) {
-            let targetURL = v3MetaStorageURL
+            let targetURL = v4MetaStorageURL
             Task.detached(priority: .utility) {
                 try? data.write(to: targetURL, options: [.atomic])
             }
@@ -435,11 +440,24 @@ public final class FlowStore {
         }
 
         let cal = Calendar.current
+        let now = Date()
         let pending = tasks.filter { !$0.isCompleted }
         let completedToday = tasks.filter {
             guard $0.isCompleted, let cAt = $0.completedAt else { return false }
             return cal.isDateInToday(cAt)
         }.count
+
+        let todaySummary = CalendarAlmanacService.summary(for: now, calendar: cal)
+        var culturalParts: [String] = []
+        if preferences.showChineseAlmanac {
+            culturalParts.append("农历\(todaySummary.almanac.lunarMonthDayText)")
+        }
+        let holidays = todaySummary.visibleHolidays(in: preferences.holidayDisplayMode)
+        if let firstHoliday = holidays.first {
+            culturalParts.append(firstHoliday)
+        }
+        let culturalText = culturalParts.isEmpty ? nil : culturalParts.joined(separator: " · ")
+        let statBadge = preferences.showChineseStatutoryHolidays ? todaySummary.statutoryStatus?.badgeText : nil
 
         LiveActivityManager.shared.publishWidgetSummary(
             todayFocusMinutes: cachedTodayFocusMinutes,
@@ -451,7 +469,9 @@ public final class FlowStore {
             nextTaskTitle: pending.dropFirst().first?.title,
             isFocusing: activeTimer.phase == .focusing || activeTimer.phase.isBreak,
             activePhaseTitle: activeTimer.phase.title,
-            primaryMilestone: primaryPinnedMilestone
+            primaryMilestone: primaryPinnedMilestone,
+            todayCulturalSubtitle: culturalText,
+            todayStatutoryBadge: statBadge
         )
     }
 
@@ -459,7 +479,7 @@ public final class FlowStore {
 
     public func exportFullBackupData() -> Data {
         let full = FlowDatabaseSnapshot(
-            schemaVersion: 3,
+            schemaVersion: 4,
             profile: profile,
             tasks: tasks,
             timeBlocks: timeBlocks,
@@ -771,10 +791,28 @@ public final class FlowStore {
         )
     }
 
-    // MARK: - Task, Natural Language Capture, Recurrence & Quadrant Operations
+    // MARK: - Task, Natural Language Capture, Statutory-Aware Recurrence & Quadrant Operations
 
     public func updateProfile(_ updated: UserProfile) {
         self.profile = updated
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func setHolidayDisplayMode(_ mode: HolidayDisplayMode) {
+        preferences.holidayDisplayMode = mode
+        triggerSelectionHaptic()
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func setShowChineseStatutoryHolidays(_ enabled: Bool) {
+        preferences.showChineseStatutoryHolidays = enabled
+        triggerSelectionHaptic()
+        schedulePersistence(rebuildCaches: false)
+    }
+
+    public func setShowChineseAlmanac(_ enabled: Bool) {
+        preferences.showChineseAlmanac = enabled
+        triggerSelectionHaptic()
         schedulePersistence(rebuildCaches: false)
     }
 
@@ -904,10 +942,13 @@ public final class FlowStore {
             EventKitService.shared.markSystemReminderCompleted(identifier: remId, completed: nowCompleted)
         }
 
-        // Automatic recurrence rollover: spawn next cycle task when completing a recurring item
+        // Automatic recurrence rollover: honors Chinese statutory rest & makeup workdays when enabled!
         if nowCompleted && tasks[idx].recurrence != .none {
             let base = tasks[idx].dueDate ?? current
-            if let nextDate = tasks[idx].recurrence.nextOccurrenceDate(after: max(base, current)) {
+            if let nextDate = tasks[idx].recurrence.nextOccurrenceDate(
+                after: max(base, current),
+                respectChineseStatutory: preferences.showChineseStatutoryHolidays
+            ) {
                 let resetSubs = tasks[idx].subtasks.map { SubtaskItem(title: $0.title, isCompleted: false) }
                 let nextTask = TaskItem(
                     title: tasks[idx].title,
@@ -922,7 +963,7 @@ public final class FlowStore {
                     subtasks: resetSubs,
                     sortOrder: 0
                 )
-                tasks[idx].recurrence = .none // Detach completed historical occurrence so toggling won't duplicate
+                tasks[idx].recurrence = .none
                 tasks.insert(nextTask, at: 0)
             }
         }
@@ -1105,14 +1146,12 @@ public final class FlowStore {
             return
         }
 
-        // Fallback if day is late evening
         let start = max(Date().addingTimeInterval(5 * 60), Calendar.current.startOfDay(for: day).addingTimeInterval(9 * 3600))
         let dur = TimeInterval(max(25, task.estimatedPomodoros * preferences.focusMinutes) * 60)
         addTimeBlock(TimeBlock(title: task.title, taskId: task.id, category: task.category, startAt: start, endAt: start.addingTimeInterval(dur)))
         triggerLightHaptic()
     }
 
-    /// Smart Auto-Timeblocking: packs unscheduled pending tasks around Apple Calendar events & existing TimeBlocks.
     public func smartAutoScheduleDay(_ day: Date) -> Int {
         let generated = SmartAutoScheduler.buildSmartSchedule(
             for: tasks,
